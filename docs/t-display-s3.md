@@ -9,6 +9,13 @@ The AMOLED, Pro and original ESP32 T-Display boards use different hardware.
 
 ## Controls
 
+**To flip the screen 180°**, press and release both buttons together after
+startup. In Radio Tools, hold **GPIO14** for about 0.7 seconds, then release.
+The menu shows **USB LEFT** or **USB RIGHT**. Press both together again to
+return to the same view. Repeat to flip back. The board remembers the choice
+across restarts unless the menu shows **NOT SAVED**. Button functions stay
+with the same GPIO numbers.
+
 Press **both buttons together** after startup to open [Radio Tools](radio-tools.md).
 Tap GPIO0 to move down and GPIO14 to open the highlighted tool. Both buttons
 together go back. Page 3 opens the [room survey](room-survey.md) with
@@ -87,6 +94,12 @@ driver error code (0 on success), local mode flag, centre MHz, span MHz,
 freeze flag, frame count, successful snapshots and failed snapshots.
 `LCDSHOT` returns `RGB565 320 170 <crc32>` followed by 108800 little-endian
 bytes. It is unavailable when the host has reclaimed the RF buffers.
+
+Use `--rotation show` to read the orientation or `--rotation 0` (USB left)
+and `--rotation 180` (USB right) to change it. The corresponding commands
+are `LCDROT?`, `LCDROT 0` and `LCDROT 180`. The reply gives the angle and
+`SAVED` or `UNSAVED`. Rotation happens in the LCD controller, so exported
+screenshots always read upright.
 
 ## Implementation
 

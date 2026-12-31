@@ -182,6 +182,33 @@ int main(void) {
     assert(c.threshold == BURST_SENSITIVE);
     press(24900, false, 90);
     assert(c.threshold == 0);
+
+    /* A menu hold flips once, with no open action on release. The chord
+     * itself may be held beyond the threshold without triggering a flip. */
+    c = (analyser_controls_t){.mhz = 2452, .span = 16, .mode = OCCUPANCY, .frozen = true};
+    chord(25100);
+    assert(c.menu && !c.flipped);
+    press(26300, false, 90);
+    assert(c.selection == PERSISTENCE);
+    assert(!analyser_buttons(&c, 26600, false, true));
+    assert(!analyser_buttons(&c, 26626, false, true));
+    assert(!analyser_buttons(&c, 27275, false, true));
+    assert(analyser_buttons(&c, 27276, false, true));
+    assert(c.flipped && c.menu && c.frozen && c.selection == PERSISTENCE);
+    assert(!analyser_buttons(&c, 30000, false, true));
+    assert(!analyser_buttons(&c, 30010, false, false));
+    assert(!analyser_buttons(&c, 30040, false, false));
+    assert(c.flipped && c.menu && c.mode == OCCUPANCY && c.mhz == 2452 && c.span == 16);
+    analyser_draw(&v, &c, false, NULL);
+    chord(30100);
+    assert(!c.menu && c.flipped && c.frozen && c.mode == OCCUPANCY);
+    press(31300, true, 800);
+    assert(!c.frozen && c.flipped);
+    chord(32300);
+    press(33500, true, 800);
+    assert(!c.flipped && c.menu && c.mode == OCCUPANCY);
+    press(34500, true, 90);
+    assert(!c.menu && !c.flipped && c.mode == OCCUPANCY);
     return 0;
 }
 '''

@@ -4,6 +4,8 @@ Start the [non-touch LCD board](t-display-s3.md) with USB on the left. After
 the waterfall appears, press **both buttons together**, then let go. Use
 **GPIO0 / BOOT** to move down the menu and **GPIO14** to open a tool. Press
 both together again to dismiss the menu. Capture pauses while the menu is open.
+**Hold GPIO14 in the menu** to [flip the screen](t-display-s3.md#controls)
+and remember the orientation. A short tap still opens a tool.
 
 | Tool | Tap GPIO0 | Hold GPIO0 for 0.65 s | GPIO14 |
 | --- | --- | --- | --- |

@@ -30,6 +30,7 @@ typedef struct {
 typedef struct {
     unsigned mhz, span;
     bool frozen, menu, zoom;
+    bool flipped, flip_unsaved;
     ble_page_t page;
     analyser_mode_t mode, selection;
     unsigned channel, peak, ble_lock;

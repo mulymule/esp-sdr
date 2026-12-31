@@ -42,6 +42,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
     parser.add_argument('--png', type=Path)
+    parser.add_argument('--rotation', choices=('0', '180', 'show'),
+                        help='save LCD orientation (0 for USB left, 180 for USB right) or show the current setting')
     parser.add_argument('--csv', type=Path, help='save 320 survey columns with frequency bounds and occupancy')
     parser.add_argument('--mode', type=str.upper,
                         choices=('SPECTRUM', 'MENU', 'BLE', 'TYPES', 'MAKERS', 'CHANNELS', 'PEAKS', 'SUBGHZ',
@@ -71,6 +73,12 @@ def main():
         if len(status) != 9 or status[0] != 'LCD':
             raise SystemExit(f'Expected T-Display firmware, got {response!r}')
         try:
+            if args.rotation:
+                request = 'LCDROT?' if args.rotation == 'show' else 'LCDROT ' + args.rotation
+                rotation = command(port, request)
+                if rotation not in ('LCDROT 0 SAVED', 'LCDROT 180 SAVED'):
+                    raise SystemExit(f'LCD orientation unavailable or unsaved ({rotation}).')
+                print(rotation)
             if args.mode:
                 request = (f'BURSTCFG {args.burst_mhz} {args.gate or "AUTO"}'
                            if args.burst_mhz is not None else 'LCDMODE ' + args.mode)

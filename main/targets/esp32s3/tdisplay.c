@@ -12,6 +12,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "nvs.h"
 #include "burst_serial.h"
 #include "ring_capture.h"
 
@@ -40,6 +41,35 @@ static const char *const modes[TOOL_COUNT] = {
 enum { POWER = 15, BACKLIGHT = 38, RD = 9, KEY0 = 0, KEY14 = 14 };
 
 #define TRY(call) ESP_RETURN_ON_ERROR((call), "tdisplay", #call)
+
+static bool load_flip(void) {
+    nvs_handle_t handle;
+    if (nvs_open("tdisplay", NVS_READONLY, &handle) != ESP_OK) return false;
+    uint8_t value = 0;
+    esp_err_t err = nvs_get_u8(handle, "flipped", &value);
+    nvs_close(handle);
+    return err == ESP_OK && value == 1;
+}
+
+static esp_err_t save_flip(bool flipped) {
+    nvs_handle_t handle;
+    TRY(nvs_open("tdisplay", NVS_READWRITE, &handle));
+    esp_err_t err = nvs_set_u8(handle, "flipped", flipped);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    return err;
+}
+
+/* The visible 170 rows are centred with a 35-row margin on either side.
+ * Reverse both axes in hardware, keeping the logical framebuffer upright. */
+static esp_err_t orient_panel(void) {
+    return esp_lcd_panel_mirror(panel, controls.flipped, !controls.flipped);
+}
+
+static void change_orientation(void) {
+    lcd_error = orient_panel();
+    if (lcd_error == ESP_OK) controls.flip_unsaved = save_flip(controls.flipped) != ESP_OK;
+}
 
 static esp_err_t lcd_init(void) {
     gpio_config_t pins = {
@@ -91,7 +121,8 @@ static esp_err_t lcd_init(void) {
         TRY(esp_lcd_panel_io_tx_param(io, init[i].cmd, init[i].data, init[i].len));
     TRY(esp_lcd_panel_invert_color(panel, true));
     TRY(esp_lcd_panel_swap_xy(panel, true));
-    TRY(esp_lcd_panel_mirror(panel, false, true)); /* USB on the left */
+    controls.flipped = load_flip();
+    TRY(orient_panel());
     TRY(esp_lcd_panel_set_gap(panel, 0, 35));
     TRY(esp_lcd_panel_disp_on_off(panel, true));
     return ESP_OK;
@@ -185,7 +216,12 @@ void tdisplay_idle(void) {
     unsigned mhz = controls.mhz, span = controls.span;
     analyser_mode_t mode = controls.mode;
     bool was_menu = local && controls.menu;
+    bool flipped = controls.flipped;
     if (analyser_buttons(&controls, now / 1000, !gpio_get_level(KEY0), !gpio_get_level(KEY14))) {
+        if (controls.flipped != flipped) {
+            change_orientation();
+            if (lcd_error != ESP_OK) return;
+        }
         if (controls.zoom) analyser_zoom(&controls, view);
         redraw = true;
     }
@@ -244,6 +280,32 @@ void tdisplay_idle(void) {
 
 bool tdisplay_command(const char *line) {
     char h[256];
+    if (!strcmp(line, "LCDROT?") || !strncmp(line, "LCDROT ", 7)) {
+        if (!local || lcd_error != ESP_OK) {
+            burst_serial_send("ERR lcd_idle\n", sizeof("ERR lcd_idle\n") - 1);
+            return true;
+        }
+        if (line[6] == ' ') {
+            bool flipped = !strcmp(line + 7, "180");
+            if (!flipped && strcmp(line + 7, "0")) {
+                burst_serial_send("ERR lcd_angle\n", sizeof("ERR lcd_angle\n") - 1);
+                return true;
+            }
+            if (controls.flipped != flipped || controls.flip_unsaved) {
+                controls.flipped = flipped;
+                change_orientation();
+                if (lcd_error == ESP_OK) paint(false, NULL);
+                if (lcd_error != ESP_OK) {
+                    burst_serial_send("ERR lcd_panel\n", sizeof("ERR lcd_panel\n") - 1);
+                    return true;
+                }
+            }
+        }
+        int n = snprintf(h, sizeof(h), "LCDROT %u %s\n", controls.flipped ? 180u : 0u,
+                         controls.flip_unsaved ? "UNSAVED" : "SAVED");
+        burst_serial_send(h, n);
+        return true;
+    }
     if (!strncmp(line, "LCDMODE ", 8)) {
         const char *arg = line + 8;
         bool menu = !strcmp(arg, "MENU"), types = !strcmp(arg, "TYPES"), makers = !strcmp(arg, "MAKERS");

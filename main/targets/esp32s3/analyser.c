@@ -43,7 +43,8 @@ static void label(analyser_view_t *v, int x, int y, const char *s, int scale, ui
 
 static void action(analyser_controls_t *c, bool right, bool hold) {
     if (c->menu) {
-        if (right) {
+        if (right && hold) c->flipped = !c->flipped;
+        else if (right) {
             c->mode = c->selection;
             c->menu = false;
         } else c->selection = (c->selection + 1) % TOOL_COUNT;
@@ -213,7 +214,9 @@ static void menu(analyser_view_t *v, const analyser_controls_t *c) {
     unsigned first = c->selection / 5 * 5;
     char page[24];
     snprintf(page, sizeof(page), "PAGE %u/%u", first / 5 + 1, (TOOL_COUNT + 4) / 5);
-    label(v, 199, 8, page, 1, CYAN);
+    label(v, 147, 8, c->flip_unsaved ? "NOT SAVED" : c->flipped ? "USB RIGHT" : "USB LEFT",
+          1, c->flip_unsaved ? GOLD : MUTE);
+    label(v, 215, 8, page, 1, CYAN);
     for (unsigned i = first; i < first + 5 && i < TOOL_COUNT; i++) {
         int y = 25 + 26 * (i - first);
         bool selected = i == c->selection;
@@ -225,7 +228,7 @@ static void menu(analyser_view_t *v, const analyser_controls_t *c) {
         label(v, 38, y + 5, titles[i], 2, selected ? CYAN : TEXT);
         label(v, 242, y + 9, hints[i], 1, selected ? TEXT : MUTE);
     }
-    footer(v, "NEXT", "OPEN", true);
+    footer(v, "NEXT", "OPEN / HOLD FLIP", true);
 }
 
 static unsigned scaled(unsigned count, unsigned max, unsigned width) {
