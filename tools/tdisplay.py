@@ -1,12 +1,26 @@
 #!/usr/bin/env python3
 """Read the standalone analyser status and optionally save its exact framebuffer."""
 import argparse
+import csv
 from pathlib import Path
 import struct
 import time
 import zlib
 
 from check_spectrum import command, exact
+
+SURVEY = ('OCCUPANCY', 'PERSIST', 'SIGNALS', 'QUIET')
+
+
+def survey_bins(port):
+    header = command(port, 'SURVEYBINS?').split()
+    if header[:2] != ['BINS', '320'] or len(header) != 4 or not int(header[2]):
+        raise SystemExit('Open a survey page and wait for samples before exporting.')
+    data = exact(port, 640)
+    if zlib.crc32(data) != int(header[3], 16):
+        raise SystemExit('Survey CRC mismatch')
+    samples = int(header[2])
+    return samples, struct.unpack('<320H', data)
 
 
 def png(width, height, pixels):
@@ -28,11 +42,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
     parser.add_argument('--png', type=Path)
+    parser.add_argument('--csv', type=Path, help='save 320 survey columns with frequency bounds and occupancy')
     parser.add_argument('--mode', type=str.upper,
                         choices=('SPECTRUM', 'MENU', 'BLE', 'TYPES', 'MAKERS', 'CHANNELS', 'PEAKS', 'SUBGHZ',
-                                 'SWEEP', 'PULSES', 'BURST', 'LOGIC', 'DC'))
-    parser.add_argument('--radio', action='store_true', help='show aggregate BLE counters on radio-tools builds')
+                                 'SWEEP', 'PULSES', 'BURST', 'LOGIC', 'DC', *SURVEY))
+    parser.add_argument('--radio', action='store_true', help='show counters for the current radio tool')
+    parser.add_argument('--burst-mhz', type=int, help='open RF Burst at 2402 to 2482 MHz in 5 MHz steps')
+    parser.add_argument('--gate', type=str.upper, choices=('AUTO', 'AUTO14', '-30', '-20', '-10', '-40'),
+                        help='burst threshold for --burst-mhz (default AUTO)')
     args = parser.parse_args()
+    if args.burst_mhz is not None:
+        if args.burst_mhz not in range(2402, 2483, 5) or args.mode not in (None, 'BURST'):
+            parser.error('--burst-mhz requires a 5 MHz step from 2402 to 2482 and BURST mode')
+        args.mode = 'BURST'
+    elif args.gate:
+        parser.error('--gate requires --burst-mhz')
     port = serial.Serial(port=None, baudrate=2000000, timeout=3, write_timeout=2)
     port.dtr = port.rts = False
     port.port = args.port
@@ -48,7 +72,9 @@ def main():
             raise SystemExit(f'Expected T-Display firmware, got {response!r}')
         try:
             if args.mode:
-                if command(port, 'LCDMODE ' + args.mode) != 'OK':
+                request = (f'BURSTCFG {args.burst_mhz} {args.gate or "AUTO"}'
+                           if args.burst_mhz is not None else 'LCDMODE ' + args.mode)
+                if command(port, request) != 'OK':
                     raise SystemExit('Mode unavailable. Check the firmware build.')
                 command(port, 'RELEASE')
                 time.sleep(0.4)
@@ -61,7 +87,17 @@ def main():
                     radio = command(port, 'SUB?')
                 elif radio.startswith(('RADIO BURST ', 'RADIO LOGIC ', 'RADIO DC ')):
                     radio = command(port, 'PROBE?')
+                elif radio.startswith(tuple(f'RADIO {mode} ' for mode in SURVEY)):
+                    radio = command(port, 'SURVEY?')
                 print(radio)
+            if args.csv:
+                samples, hits = survey_bins(port)
+                with args.csv.open('w', newline='', encoding='utf-8') as f:
+                    writer = csv.writer(f)
+                    writer.writerow(('low_kHz', 'high_kHz', 'hits', 'samples', 'occupancy_pct'))
+                    for x, count in enumerate(hits):
+                        low = 2402000 + x * 250
+                        writer.writerow((low, low + 250, count, samples, f'{100*count/samples:.4f}'))
             if args.png:
                 header = command(port, 'LCDSHOT').split()
                 if header[:3] != ['RGB565', '320', '170'] or len(header) != 4:

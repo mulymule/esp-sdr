@@ -5,13 +5,18 @@
 #include "ble_radio.h"
 #include "subghz.h"
 #include "probes.h"
+#include "survey.h"
 
 enum { LCD_W = 320, LCD_H = 170, LCD_FFT = 1024, LCD_BLOCKS = 12, CHANNELS = 13, PEAKS = 4 };
 enum { LCD_WATER = 91, LCD_FOOT = 156 };
 typedef enum {
     SPECTRUM, BROADCASTS, CHANNEL_METER, PEAK_FINDER, SUBGHZ, SUB_SWEEP,
-    SUB_PULSES, RF_BURST, LOGIC_PROBE, VOLT_METER, TOOL_COUNT
+    SUB_PULSES, RF_BURST, LOGIC_PROBE, VOLT_METER,
+    OCCUPANCY, PERSISTENCE, SIGNAL_TYPES, QUIET_CHANNELS, TOOL_COUNT
 } analyser_mode_t;
+static inline bool survey_mode(analyser_mode_t m) {
+    return m >= OCCUPANCY && m <= QUIET_CHANNELS;
+}
 static inline bool external_radio(analyser_mode_t m) {
     return m == SUBGHZ || m == SUB_SWEEP || m == SUB_PULSES;
 }
@@ -46,6 +51,7 @@ typedef struct {
     ble_monitor_t ble;
     subghz_t sub;
     probe_t probe;
+    survey_t survey;
     uint32_t now_ms;
     unsigned listening;
 } analyser_view_t;

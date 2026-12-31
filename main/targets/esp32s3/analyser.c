@@ -70,9 +70,16 @@ static void action(analyser_controls_t *c, bool right, bool hold) {
         c->frozen = false;
     } else if (c->mode == RF_BURST || c->mode == LOGIC_PROBE) {
         if (hold) c->armed = !c->armed;
-        else if (c->mode == RF_BURST) c->threshold = (c->threshold + 1) % 4;
+        else if (c->mode == RF_BURST) c->threshold = (c->threshold + 1) % BURST_GATES;
         else c->timebase = (c->timebase + 1) % 3;
         c->frozen = false;
+    } else if (survey_mode(c->mode)) {
+        if (!hold) c->mode = c->mode == QUIET_CHANNELS ? OCCUPANCY : c->mode + 1;
+        else if (c->mode == QUIET_CHANNELS) c->zoom = true;
+        else {
+            c->retry = true;
+            c->frozen = false;
+        }
     } else if (hold) c->zoom = true;
     else if (c->mode == CHANNEL_METER) c->channel = (c->channel + 1) % CHANNELS;
     else c->peak = (c->peak + 1) % PEAKS;
@@ -81,6 +88,11 @@ static void action(analyser_controls_t *c, bool right, bool hold) {
 void analyser_zoom(analyser_controls_t *c, const analyser_view_t *v) {
     c->zoom = false;
     unsigned khz = c->mode == CHANNEL_METER ? (2412 + 5 * c->channel) * 1000 : v->frequencies[c->peak];
+    if (c->mode == QUIET_CHANNELS) {
+        unsigned quiet = survey_quiet(&v->survey);
+        if (!quiet) return;
+        khz = (2407 + 5 * quiet) * 1000;
+    }
     if (!khz) return;
     c->mhz = 2402 + (khz - 2402000 + 2500) / 5000 * 5;
     c->span = 16;
@@ -147,6 +159,11 @@ void analyser_add(analyser_view_t *v, const analyser_controls_t *c) {
                                (i * c->span * 1000 + LCD_FFT / 2) / LCD_FFT;
         }
     }
+    if (survey_mode(c->mode)) {
+        _Static_assert((int)LCD_W == (int)SURVEY_COLS, "Survey mapping requires 250 kHz columns");
+        survey_add(&v->survey, v->row);
+        memset(v->row, 0, sizeof(v->row));
+    }
 }
 
 /* Full-scale IQ10 after the Q15 Hann FFT is 16384, or 168.58 half-dB steps. */
@@ -185,14 +202,18 @@ static void footer(analyser_view_t *v, const char *left, const char *right, bool
 static void menu(analyser_view_t *v, const analyser_controls_t *c) {
     static const char *const titles[TOOL_COUNT] = {
         "SPECTRUM", "BLE BROADCASTS", "CHANNEL METER", "PEAK FINDER", "SUB-GHZ RX",
-        "SUB-GHZ SWEEP", "OOK TIMING", "RF BURST", "LOGIC SCOPE", "DC VOLTAGE"
+        "SUB-GHZ SWEEP", "OOK TIMING", "RF BURST", "LOGIC SCOPE", "DC VOLTAGE",
+        "OCCUPANCY", "PERSISTENCE", "SIGNAL TYPES", "QUIET CHANNEL"
     };
     static const char *const hints[TOOL_COUNT] = {
         "WATERFALL", "DECODE", "CH 1-13", "TOP 4", "CC1101",
-        "CC1101", "CC1101", "2.4 GHZ", "GPIO2", "GPIO2"
+        "CC1101", "CC1101", "2.4 GHZ", "GPIO2", "GPIO2",
+        "FFT HITS", "HEAT MAP", "ESTIMATES", "CH 1-13"
     };
     unsigned first = c->selection / 5 * 5;
-    label(v, 199, 8, first ? "PAGE 2/2" : "PAGE 1/2", 1, CYAN);
+    char page[24];
+    snprintf(page, sizeof(page), "PAGE %u/%u", first / 5 + 1, (TOOL_COUNT + 4) / 5);
+    label(v, 199, 8, page, 1, CYAN);
     for (unsigned i = first; i < first + 5 && i < TOOL_COUNT; i++) {
         int y = 25 + 26 * (i - first);
         bool selected = i == c->selection;
@@ -440,8 +461,10 @@ static void probe_draw(analyser_view_t *v, const analyser_controls_t *c) {
         label(v, 157, 8, text, 1, CYAN);
         snprintf(text, sizeof(text), "PK %d dBFS", p->peak_db);
         label(v, 7, 31, text, 2, TEXT);
-        snprintf(text, sizeof(text), "GATE %d dBFS", p->gate_db);
-        label(v, 180, 35, text, 1, GOLD);
+        if (c->threshold >= BURST_AUTO)
+            snprintf(text, sizeof(text), "AUTO +%d   GATE %d dBFS", p->gate_db - p->floor_db, p->gate_db);
+        else snprintf(text, sizeof(text), "FIXED   GATE %d dBFS", p->gate_db);
+        label(v, 158, 35, text, 1, GOLD);
         snprintf(text, sizeof(text), "ABOVE GATE %u%%      LONGEST RUN %u US", p->active * 100 / PROBE_W, p->longest);
     }
     label(v, 8, 55, text, 1, p->gaps || p->saturated ? GOLD : MUTE);
@@ -457,14 +480,105 @@ static void probe_draw(analyser_view_t *v, const analyser_controls_t *c) {
             if (height > 61) height = 61;
             box(v, x, 131 - height, 1, height, GRID);
             v->pixels[131 - height][x] = CYAN;
-            if (!dc && !(x % 3)) v->pixels[70 - p->gate_db][x] = GOLD;
+            if (!dc && !(x % 3) && p->gate_db <= 0) v->pixels[70 - p->gate_db][x] = GOLD;
         }
     }
     if (logic) snprintf(text, sizeof(text), "%u US WINDOW   %u US/SAMPLE   RISING EDGE",
                         p->elapsed, probe_interval(c->timebase));
     else if (dc) snprintf(text, sizeof(text), "DC TREND    32 S FULL WIDTH    COMMON GND");
-    else snprintf(text, sizeof(text), "1024 US WINDOW   3.2 US/COLUMN   RISING EDGE");
+    else snprintf(text, sizeof(text), "FLOOR %d dBFS    1024 US    3.2 US/COLUMN", p->floor_db);
     label(v, 8, 141, text, 1, MUTE);
+}
+
+static void survey_axis(analyser_view_t *v) {
+    char str[8];
+    for (int i = 0; i <= 4; i++) {
+        snprintf(str, sizeof(str), "%d", 2402 + 20 * i);
+        label(v, !i ? 2 : i == 4 ? 295 : 80 * i - 11, 144, str, 1, i == 2 ? CYAN : TEXT);
+    }
+}
+
+static void survey_draw(analyser_view_t *v, const analyser_controls_t *c) {
+    const survey_t *s = &v->survey;
+    char str[64];
+    snprintf(str, sizeof(str), "%u FFTS", s->total);
+    label(v, 171, 8, str, 1, CYAN);
+    footer(v, c->mode == QUIET_CHANNELS ? "NEXT / HOLD ZOOM" : "NEXT / HOLD RESET",
+           c->frozen ? "RESUME" : "FREEZE", false);
+    if (c->mode == PERSISTENCE) {
+        label(v, 4, 28, "0 TO -50 dBFS", 1, MUTE);
+        label(v, 123, 28, "RARE", 1, TEXT);
+        for (int x = 0; x < 90; x++) box(v, 155 + x, 28, 1, 7, waterfall(65 + x * 84 / 90));
+        label(v, 253, 28, "FREQUENT", 1, TEXT);
+        for (int x = 0; x < SURVEY_COLS / 2; x++) {
+            for (int y = 0; y < SURVEY_ROWS; y++) {
+                unsigned cell = s->density[x][y];
+                if (cell) {
+                    unsigned level = 65 + (31 - __builtin_clz(cell)) * 12;
+                    box(v, 2*x, 40 + 2*y, 2, 2, waterfall(level));
+                } else if (!(x % 20) || !(y % 10)) v->pixels[40 + 2*y][2*x] = GRID;
+            }
+        }
+        survey_axis(v);
+    } else if (c->mode == OCCUPANCY) {
+        unsigned peak = survey_busiest(s);
+        unsigned pct = (s->hits[peak] * 1000u + s->samples / 2) / (s->samples ? s->samples : 1);
+        unsigned top = pct <= 10 ? 10 : pct <= 50 ? 50 : pct <= 100 ? 100 :
+                       pct <= 250 ? 250 : pct <= 500 ? 500 : 1000;
+        if (s->hits[peak]) {
+            unsigned khz = 2402125 + 250 * peak;
+            snprintf(str, sizeof(str), "%u.%03u MHz  %u.%u%%", khz/1000, khz%1000, pct/10, pct%10);
+        } else snprintf(str, sizeof(str), "WAITING FOR ENERGY");
+        label(v, 5, 28, str, 1, GOLD);
+        snprintf(str, sizeof(str), "GATE %d dBFS   TOP %u%%", (int)s->gate_code / 2 - 84, top/10);
+        label(v, 164, 28, str, 1, MUTE);
+        for (int x = 0; x < LCD_W; x++) {
+            if (!(x % 40)) box(v, x, 40, 1, 100, GRID);
+            if (!(x % 3)) for (int y = 40; y < 140; y += 25) v->pixels[y][x] = GRID;
+            if (!s->hits[x]) continue;
+            int h = scaled(s->hits[x] * 1000u, s->samples * top, 100);
+            if (!h) h = 1;
+            box(v, x, 140 - h, 1, h, (unsigned)x == peak ? GOLD : RGB(10, 101, 136));
+            v->pixels[140 - h][x] = (unsigned)x == peak ? GOLD : CYAN;
+        }
+        survey_axis(v);
+    } else if (c->mode == SIGNAL_TYPES) {
+        static const char *const names[SURVEY_KINDS] = {"BELOW GATE", "WI-FI LIKE", "BT LIKE", "NARROW", "OTHER"};
+        label(v, 7, 29, "STRONGEST SHAPE PER FFT    ESTIMATES ONLY", 1, MUTE);
+        for (unsigned i = 0; i < SURVEY_KINDS; i++) {
+            unsigned k = (i + 1) % SURVEY_KINDS;
+            int y = 45 + i * 22;
+            label(v, 7, y, names[k], 2, k ? TEXT : MUTE);
+            box(v, 139, y + 2, 116, 10, GRID);
+            box(v, 139, y + 2, scaled(s->classes[k], s->samples, 116), 10, k ? CYAN : MUTE);
+            unsigned pct = scaled(s->classes[k], s->samples, 1000);
+            snprintf(str, sizeof(str), "%u.%u%%", pct/10, pct%10);
+            label(v, 268, y + 4, str, 1, k ? CYAN : MUTE);
+        }
+    } else {
+        unsigned quiet = survey_quiet(s);
+        if (quiet) snprintf(str, sizeof(str), "LOWEST  CH %u    %u MHz", quiet, 2407 + quiet * 5);
+        else snprintf(str, sizeof(str), "%s", s->samples < 128 ? "SAMPLING" : "LOWEST TIED");
+        label(v, 7, 28, str, 1, quiet ? GREEN : GOLD);
+        label(v, 196, 28, "MEAN PER 20 MHz", 1, MUTE);
+        unsigned max = 1;
+        for (unsigned i = 0; i < SURVEY_CHANNELS; i++) {
+            unsigned score = survey_channel(s, i);
+            if (score > max) max = score;
+        }
+        for (unsigned i = 0; i < SURVEY_CHANNELS; i++) {
+            unsigned score = survey_channel(s, i);
+            int x = i < 7 ? 6 : 167, y = 44 + i % 7 * 16;
+            uint16_t color = i + 1 == quiet ? GREEN : score == max ? GOLD : CYAN;
+            snprintf(str, sizeof(str), "%2u", i + 1);
+            label(v, x, y, str, 1, TEXT);
+            box(v, x + 18, y, 84, 7, GRID);
+            box(v, x + 18, y, scaled(score, max, 84), 7, color);
+            snprintf(str, sizeof(str), "%u.%u%%", score/10, score%10);
+            label(v, x + 110, y, str, 1, color);
+        }
+        label(v, 167, 140, "EDGES MAY READ LOW", 1, MUTE);
+    }
 }
 
 static void channels(analyser_view_t *v, const analyser_controls_t *c, bool advance) {
@@ -537,7 +651,8 @@ void analyser_draw(analyser_view_t *v, const analyser_controls_t *c, bool advanc
         static const char *const ble_titles[] = {"BLE RX", "BLE TYPES", "BLE MAKERS"};
         static const char *const titles[TOOL_COUNT] = {
             "SPECTRUM", "BLE", "CHANNEL METER", "PEAK FINDER", "SUB-GHZ RX",
-            "RF SWEEP", "OOK TIMING", "RF BURST", "LOGIC SCOPE", "DC VOLTAGE"
+            "RF SWEEP", "OOK TIMING", "RF BURST", "LOGIC SCOPE", "DC VOLTAGE",
+            "OCCUPANCY", "PERSISTENCE", "SIGNAL TYPES", "QUIET CHANNEL"
         };
         const char *title = c->menu ? "RADIO TOOLS" : c->mode == BROADCASTS ? ble_titles[c->page] : titles[c->mode];
         if (!status && !c->menu && external_radio(c->mode) && v->sub.status != SUB_RX) status = "CHECK";
@@ -548,6 +663,7 @@ void analyser_draw(analyser_view_t *v, const analyser_controls_t *c, bool advanc
         if (c->menu) menu(v, c);
         else if (c->mode == BROADCASTS) broadcasts(v, c);
         else if (external_radio(c->mode)) subghz_draw(v, c);
+        else if (survey_mode(c->mode)) survey_draw(v, c);
         else if (c->mode == RF_BURST || c->mode == LOGIC_PROBE || c->mode == VOLT_METER) probe_draw(v, c);
         else {
             if (c->mode == CHANNEL_METER) channels(v, c, advance);

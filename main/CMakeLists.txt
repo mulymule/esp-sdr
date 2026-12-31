@@ -46,7 +46,7 @@ endif()
 if(IDF_TARGET STREQUAL "esp32s3")
     if(t_display)
         list(APPEND sources "${target_dir}/tdisplay.c" "${target_dir}/analyser.c" "${target_dir}/ble_radio.c"
-             "${target_dir}/cc1101.c" "${target_dir}/weather.c"
+             "${target_dir}/cc1101.c" "${target_dir}/weather.c" "${target_dir}/survey.c"
              "${target_dir}/probes.c" "${target_dir}/probe_input.c")
         list(APPEND dependencies esp_lcd esp_adc)
     endif()

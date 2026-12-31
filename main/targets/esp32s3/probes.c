@@ -52,7 +52,7 @@ void probe_logic_sample(probe_t *p, unsigned i, uint32_t us, unsigned interval, 
 void probe_burst(probe_t *p, const uint32_t *iq, unsigned threshold) {
     *p = (probe_t){0};
     static const int gates[] = {-30, -20, -10, -40};
-    p->gate_db = gates[threshold % 4];
+    uint16_t histogram[64] = {0};
     p->peak_db = -60;
     unsigned n = 0, run = 0;
     for (unsigned x = 0; x < PROBE_W; x++) {
@@ -66,11 +66,33 @@ void probe_burst(probe_t *p, const uint32_t *iq, unsigned threshold) {
         if (db < -60) db = -60;
         if (db > p->peak_db) p->peak_db = db;
         p->trace[x] = db + 60;
+        histogram[db + 60]++;
+        if (db >= -20) p->active20++;
+    }
+    /* Track the lower quartile within this capture, even if gain changes
+     * between snapshots. The IQ magnitude can reach +3 dBFS. */
+    unsigned below = 0;
+    p->floor_db = -60;
+    while ((below += histogram[p->floor_db + 60]) < PROBE_W / 4) p->floor_db++;
+    bool automatic = threshold >= BURST_AUTO;
+    p->gate_db = automatic ? p->floor_db + (threshold == BURST_SENSITIVE ? 14 : 20) : gates[threshold];
+    unsigned quiet = 0;
+    bool ready = false;
+    for (unsigned x = 0; x < PROBE_W; x++) {
+        int db = p->trace[x] - 60;
         if (db >= p->gate_db) {
             p->active++;
             if (++run > p->longest) p->longest = run;
-            if (x && p->trace[x - 1] < 60 + p->gate_db) p->hit = true;
-        } else run = 0;
+            if (automatic) {
+                /* Require a quiet lead-in and ~13 us of sustained energy. */
+                if (run == 1) ready = quiet >= 16;
+                if (ready && run >= 4) p->hit = true;
+            } else if (x && run == 1) p->hit = true;
+            quiet = 0;
+        } else {
+            run = 0;
+            quiet = db <= p->gate_db - 3 ? quiet + 1 : 0;
+        }
     }
     p->samples = n;
     p->elapsed = (n + 8) / 16;

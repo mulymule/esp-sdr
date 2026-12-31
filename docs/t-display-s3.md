@@ -11,7 +11,9 @@ The AMOLED, Pro and original ESP32 T-Display boards use different hardware.
 
 Press **both buttons together** after startup to open [Radio Tools](radio-tools.md).
 Tap GPIO0 to move down and GPIO14 to open the highlighted tool. Both buttons
-together go back. The spectrum view keeps the following controls.
+together go back. Page 3 opens the [room survey](room-survey.md) with
+occupancy, persistence, signal estimates and quiet channels. The spectrum
+view keeps the following controls.
 
 | Button | Tap | Hold for about 0.7 seconds |
 | --- | --- | --- |
@@ -30,7 +32,7 @@ weak, then cyan, yellow, orange and white mark increasing power. At 15
 updates per second the waterfall covers about 4.3 seconds.
 
 The analyser uses hardware automatic gain and 1024-point Hann-windowed FFTs.
-Each snapshot contains 12 transforms. The firmware combines multiple snapshots
+Each spectrum snapshot contains 12 transforms. The firmware combines multiple snapshots
 per display update. There are gaps between captures, so brief bursts can be
 missed. Levels are relative to digital full scale. Measuring absolute power in
 dBm would require RF calibration. The span is the sampled bandwidth. The

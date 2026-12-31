@@ -453,13 +453,13 @@ IRAM_ATTR static void spec_accumulate(bool max_hold, unsigned from, unsigned to)
 /* Called synchronously, never during a ring run. Reuse the SPEC workspace,
  * window, S3 kernels, bit reversal and half-dB encoding. A snapshot always
  * comes from bank 2, with space for the SIMD unpacker's read-ahead. */
-bool tdisplay_fft(const uint32_t *iq, uint8_t *bins) {
+bool tdisplay_fft(const uint32_t *iq, uint8_t *bins, unsigned blocks) {
     _Static_assert(LCD_BLOCKS * LCD_FFT + 4 <= RING_PAIRS, "snapshot exceeds bank");
-    if (!dsp_ready) return false;
+    if (!dsp_ready || !blocks || blocks > LCD_BLOCKS) return false;
     spec_setup(LCD_FFT);
     accum = accum_buf[0];
     memset(accum, 0, LCD_FFT * sizeof(*accum));
-    for (unsigned block = 0; block < LCD_BLOCKS; block++) {
+    for (unsigned block = 0; block < blocks; block++) {
         spec_unpack(iq, block * LCD_FFT, 0, LCD_FFT);
         S3_FFT(fft_buf, LCD_FFT);
         /* Suppress the instantaneous LO without changing the host's DC mode. */

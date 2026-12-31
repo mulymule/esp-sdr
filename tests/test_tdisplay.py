@@ -144,7 +144,44 @@ int main(void) {
     assert(c.selection == VOLT_METER);
     analyser_draw(&v, &c, false, NULL);
     press(19900, false, 90);
-    assert(c.selection == SPECTRUM);
+    assert(c.selection == OCCUPANCY);
+    analyser_draw(&v, &c, false, NULL);
+    press(20100, true, 90);
+    assert(c.mode == OCCUPANCY && !c.menu);
+    c.frozen = false; /* tdisplay_idle resets the view when leaving Logic Scope. */
+    memset(&v, 0, sizeof(v));
+    memset(v.bins, 80, sizeof(v.bins));
+    v.bins[256] = 135;
+    analyser_add(&v, &c);
+    assert(v.survey.hits[80] == 1 && !v.row[80]);
+    v.bins[256] = 80;
+    analyser_add(&v, &c);
+    assert(v.survey.hits[80] == 1 && v.survey.samples == 2);
+    press(20400, true, 90);
+    for (unsigned i = 0; i < 4; i++) {
+        assert(c.mode == OCCUPANCY + i && c.frozen);
+        analyser_draw(&v, &c, false, NULL);
+        press(20700 + i*200, false, 90);
+    }
+    assert(c.mode == OCCUPANCY && c.frozen && v.survey.samples == 2);
+    press(21600, false, 800);
+    assert(c.retry && !c.frozen);
+    c.mode = QUIET_CHANNELS;
+    press(22600, false, 800);
+    analyser_zoom(&c, &v);
+    assert(c.mode == QUIET_CHANNELS && !c.zoom);
+    v.survey.samples = 128;
+    memset(v.survey.hits, 0, sizeof(v.survey.hits));
+    for (unsigned i = 0; i < 240; i++) v.survey.hits[i] = 128;
+    press(23600, false, 800);
+    analyser_zoom(&c, &v);
+    assert(c.mode == SPECTRUM && c.mhz == 2472 && c.span == 16);
+    c.mode = RF_BURST;
+    c.threshold = BURST_AUTO;
+    press(24700, false, 90);
+    assert(c.threshold == BURST_SENSITIVE);
+    press(24900, false, 90);
+    assert(c.threshold == 0);
     return 0;
 }
 '''
@@ -154,5 +191,6 @@ int main(void) {
             source.write_text(harness)
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(TARGET),
                             str(source), str(TARGET / 'analyser.c'), str(TARGET / 'ble_radio.c'),
-                            str(TARGET / 'weather.c'), str(TARGET / 'probes.c'), '-lm', '-o', str(binary)], check=True)
+                            str(TARGET / 'weather.c'), str(TARGET / 'probes.c'), str(TARGET / 'survey.c'),
+                            '-lm', '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)

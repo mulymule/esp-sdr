@@ -17,10 +17,14 @@ both together again to dismiss the menu. Capture pauses while the menu is open.
 | RF burst | Change threshold | Arm or cancel rising trigger | Freeze or resume |
 | Logic scope | Change timebase | Arm or cancel rising trigger | Freeze or resume |
 | DC voltage | Clear history and extrema | Same as tap | Freeze or resume |
+| Occupancy, Persistence, Signal Types | Next survey view | Clear the shared survey and resume | Freeze or resume |
+| Quiet Channel | Next survey view | Zoom into the lowest channel if unique | Freeze or resume |
 
 See [the receiver and probe guide](cc1101.md) for the seven CC1101 leads,
 GPIO2 voltage limits, calibration, trigger behaviour and USB commands. The
-menu spans two pages. Keep pressing GPIO0 to move between them.
+menu spans three pages. Keep pressing GPIO0 to move between them. The
+[room survey guide](room-survey.md) explains the four views on page 3,
+automatic RF Burst gates and CSV export.
 
 ## Identify a broadcast
 
@@ -94,8 +98,8 @@ python tools/tdisplay.py --port COM7 --mode SPECTRUM
 ```
 
 The optional `LCDMODE` command accepts `SPECTRUM`, `MENU`, `BLE`, `TYPES`,
-`MAKERS`, `CHANNELS`, `PEAKS`, `SUBGHZ`, `SWEEP`, `PULSES`, `BURST`, `LOGIC`
-and `DC`. Send `RELEASE` after a mode change to let
+`MAKERS`, `CHANNELS`, `PEAKS`, `SUBGHZ`, `SWEEP`, `PULSES`, `BURST`, `LOGIC`,
+`DC`, `OCCUPANCY`, `PERSIST`, `SIGNALS` and `QUIET`. Send `RELEASE` after a mode change to let
 the idle loop run. Switching between the three BLE pages preserves counters.
 `LCD?` reports the advertising channel frequency and 16 MS/s sample rate
 in BLE mode. `RADIO?` returns the mode, current channel, packet total, three

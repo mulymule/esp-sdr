@@ -1,7 +1,8 @@
 # ESP-SDR firmware
 
 **LILYGO T-Display-S3** · This branch adds a standalone 2.4 GHz spectrum and
-scrolling waterfall for the 1.9-inch LCD board. See the
+scrolling waterfall for the 1.9-inch LCD board, with a [room survey](docs/room-survey.md)
+and [radio tools](docs/radio-tools.md). See the
 [board guide and controls](docs/t-display-s3.md). Select the `lilygo-t-display-s3`
 profile to drive the LCD. The generic ESP32-S3 profile leaves it off.
 

@@ -25,7 +25,7 @@ static analyser_view_t *const view = (analyser_view_t *)RING_BANK_BASE;
 static void *const saved_water = (void *)(RING_BANK_BASE + 2 * RING_BANK_STRIDE);
 enum { WATER_BYTES = (LCD_FOOT - LCD_WATER) * sizeof(view->pixels[0]) };
 _Static_assert(WATER_BYTES <= RING_BANK_STRIDE, "Waterfall exceeds snapshot bank");
-static analyser_controls_t controls = {.mhz = 2442, .span = 80};
+static analyser_controls_t controls = {.mhz = 2442, .span = 80, .threshold = BURST_AUTO};
 static esp_lcd_panel_io_handle_t io;
 static esp_lcd_panel_handle_t panel;
 static esp_err_t lcd_error;
@@ -33,7 +33,8 @@ static bool local, fresh;
 static uint32_t frames, snapshots, failures;
 static int64_t next_frame, next_channel;
 static const char *const modes[TOOL_COUNT] = {
-    "SPECTRUM", "BLE", "CHANNELS", "PEAKS", "SUBGHZ", "SWEEP", "PULSES", "BURST", "LOGIC", "DC"
+    "SPECTRUM", "BLE", "CHANNELS", "PEAKS", "SUBGHZ", "SWEEP", "PULSES", "BURST", "LOGIC", "DC",
+    "OCCUPANCY", "PERSIST", "SIGNALS", "QUIET"
 };
 
 enum { POWER = 15, BACKLIGHT = 38, RD = 9, KEY0 = 0, KEY14 = 14 };
@@ -168,7 +169,7 @@ static bool receive(int64_t now) {
         tuning.mhz = 2442;
         tuning.span = 80;
     }
-    if (!tdisplay_capture(tuning.mhz, tuning.span, view->bins)) return false;
+    if (!tdisplay_capture(tuning.mhz, tuning.span, view->bins, survey_mode(controls.mode))) return false;
     analyser_add(view, &tuning);
     return true;
 }
@@ -188,13 +189,17 @@ void tdisplay_idle(void) {
         if (controls.zoom) analyser_zoom(&controls, view);
         redraw = true;
     }
-    if (!local || mode != controls.mode || mhz != controls.mhz || span != controls.span) {
+    bool same_survey = survey_mode(mode) && survey_mode(controls.mode);
+    if (!local || (mode != controls.mode && !same_survey) || mhz != controls.mhz || span != controls.span) {
         stop_inputs();
         memset(view, 0, sizeof(*view));
         next_channel = 0;
         local = true;
         controls.frozen = fresh = false;
         controls.armed = controls.retry = false;
+    } else if (same_survey && controls.retry) {
+        memset(&view->survey, 0, sizeof(view->survey));
+        controls.retry = false;
     } else if (was_menu && !controls.menu && controls.mode == SPECTRUM) {
         memcpy(view->pixels[LCD_WATER], saved_water, WATER_BYTES);
     }
@@ -250,7 +255,8 @@ bool tdisplay_command(const char *line) {
             burst_serial_send("ERR lcd_mode\n", sizeof("ERR lcd_mode\n") - 1);
             return true;
         }
-        bool keep = local && !menu && controls.mode == BROADCASTS && i == BROADCASTS;
+        bool keep = local && ((!menu && controls.mode == BROADCASTS && i == BROADCASTS) ||
+                              (survey_mode(controls.mode) && survey_mode(i)));
         stop_inputs();
         controls.menu = menu;
         controls.mode = controls.selection = i;
@@ -258,6 +264,59 @@ bool tdisplay_command(const char *line) {
         if (keep) paint(false, NULL);
         else local = false; /* Initialise the view after RELEASE. */
         burst_serial_send("OK\n", 3);
+        return true;
+    }
+    if (!strcmp(line, "SURVEY?") || !strcmp(line, "SURVEYBINS?")) {
+        if (!local || !survey_mode(controls.mode) || controls.menu || lcd_error != ESP_OK) {
+            burst_serial_send("ERR survey_idle\n", sizeof("ERR survey_idle\n") - 1);
+            return true;
+        }
+        const survey_t *s = &view->survey;
+        if (!strcmp(line, "SURVEYBINS?")) {
+            const uint8_t *data = (const uint8_t *)s->hits;
+            uint32_t crc = esp_rom_crc32_le(0, data, sizeof(s->hits));
+            int n = snprintf(h, sizeof(h), "BINS %u %u %08x\n", SURVEY_COLS, s->samples, (unsigned)crc);
+            if (burst_serial_send(h, n)) burst_serial_send(data, sizeof(s->hits));
+            return true;
+        }
+        int n = snprintf(h, sizeof(h), "SURVEY %s TOTAL %u N %u FLOOR %d GATE %d QUIET %u "
+                         "NONE %u WIFI %u BT %u NARROW %u OTHER %u CH10",
+                         modes[controls.mode], s->total, s->samples, (int)s->floor_code / 2 - 84,
+                         (int)s->gate_code / 2 - 84, survey_quiet(s), s->classes[SURVEY_NONE],
+                         s->classes[SURVEY_WIFI], s->classes[SURVEY_BT], s->classes[SURVEY_NARROW],
+                         s->classes[SURVEY_OTHER]);
+        for (unsigned i = 0; i < SURVEY_CHANNELS; i++)
+            n += snprintf(h + n, sizeof(h) - n, " %u", survey_channel(s, i));
+        h[n++] = '\n';
+        burst_serial_send(h, n);
+        return true;
+    }
+    if (!strncmp(line, "BURSTCFG ", 9)) {
+        static const char *const gates[BURST_GATES] = {"-30", "-20", "-10", "-40", "AUTO", "AUTO14"};
+        unsigned mhz, gate = 0;
+        char name[8], tail;
+        if (sscanf(line + 9, "%4u %7s %c", &mhz, name, &tail) == 2 && line[13] == ' ' &&
+            mhz >= 2402 && mhz <= 2482 && (mhz - 2402) % 5 == 0 && lcd_error == ESP_OK) {
+            while (gate < BURST_GATES && strcmp(name, gates[gate])) gate++;
+            if (gate < BURST_GATES) {
+                stop_inputs();
+                controls.mhz = mhz;
+                controls.threshold = gate;
+                controls.mode = controls.selection = RF_BURST;
+                controls.menu = local = false;
+                burst_serial_send("OK\n", 3);
+                return true;
+            }
+        }
+        burst_serial_send("ERR burst_args\n", sizeof("ERR burst_args\n") - 1);
+        return true;
+    }
+    if (!strcmp(line, "BURSTARM")) {
+        if (local && !controls.menu && controls.mode == RF_BURST && lcd_error == ESP_OK) {
+            controls.frozen = false;
+            controls.armed = true;
+            burst_serial_send("OK\n", 3);
+        } else burst_serial_send("ERR probe_idle\n", sizeof("ERR probe_idle\n") - 1);
         return true;
     }
     if (!strcmp(line, "PROBE?")) {
@@ -275,8 +334,11 @@ bool tdisplay_command(const char *line) {
         else if (controls.mode == LOGIC_PROBE)
             n = snprintf(h, sizeof(h), "LOGIC US %u EDGES %u PERIODS %u HZ10 %u DUTY10 %u HIGH_US %u LOW_US %u GAPS %u\n",
                          p->elapsed, p->edges, p->periods, p->hz10, p->duty10, p->high_us, p->low_us, p->gaps);
-        else n = snprintf(h, sizeof(h), "BURST MHZ %u PEAK %d GATE %d ACTIVE %u/320 LONGEST_US %u\n",
-                          controls.mhz, p->peak_db, p->gate_db, p->active, p->longest);
+        else n = snprintf(h, sizeof(h), "BURST MHZ %u PEAK %d GATE %d ACTIVE %u/320 LONGEST_US %u "
+                          "FLOOR %d AUTO_DB %d HIT %u AT_MINUS20 %u\n",
+                          controls.mhz, p->peak_db, p->gate_db, p->active, p->longest, p->floor_db,
+                          controls.threshold >= BURST_AUTO ? p->gate_db - p->floor_db : 0,
+                          (unsigned)p->hit, p->active20);
         if (n > 0 && (size_t)n < sizeof(h)) burst_serial_send(h, n);
         return true;
     }
@@ -335,7 +397,7 @@ bool tdisplay_command(const char *line) {
             mhz = span = 0;
         } else if (controls.mode == RF_BURST) {
             span = 16;
-        } else if (controls.mode == CHANNEL_METER || controls.mode == PEAK_FINDER) {
+        } else if (controls.mode == CHANNEL_METER || controls.mode == PEAK_FINDER || survey_mode(controls.mode)) {
             mhz = 2442;
             span = 80;
         }

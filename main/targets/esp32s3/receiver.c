@@ -271,12 +271,13 @@ const uint32_t *tdisplay_burst_snapshot(unsigned mhz) {
     return snapshot(BURST_WORDS, 6, &elapsed) ? NULL : IQ_BUFFER;
 }
 
-bool tdisplay_capture(unsigned mhz, unsigned span, uint8_t *bins) {
+bool tdisplay_capture(unsigned mhz, unsigned span, uint8_t *bins, bool single) {
     _Static_assert(LCD_BLOCKS * LCD_FFT <= IQ_WORDS, "snapshot too large");
     local_tune(mhz, span);
     uint32_t elapsed;
     unsigned rate = span == 80 ? 0 : span == 40 ? 1 : 6;
-    return !snapshot(LCD_BLOCKS * LCD_FFT, rate, &elapsed) && tdisplay_fft(IQ_BUFFER, bins);
+    unsigned blocks = single ? 1 : LCD_BLOCKS;
+    return !snapshot(blocks * LCD_FFT, rate, &elapsed) && tdisplay_fft(IQ_BUFFER, bins, blocks);
 }
 
 static void restore_host_rx(void) {
