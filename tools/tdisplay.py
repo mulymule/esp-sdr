@@ -28,6 +28,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
     parser.add_argument('--png', type=Path)
+    parser.add_argument('--mode', type=str.upper,
+                        choices=('SPECTRUM', 'MENU', 'BLE', 'TYPES', 'MAKERS', 'CHANNELS', 'PEAKS'))
+    parser.add_argument('--radio', action='store_true', help='show aggregate BLE counters on radio-tools builds')
     args = parser.parse_args()
     port = serial.Serial(port=None, baudrate=2000000, timeout=3, write_timeout=2)
     port.dtr = port.rts = False
@@ -43,8 +46,16 @@ def main():
         if len(status) != 9 or status[0] != 'LCD':
             raise SystemExit(f'Expected T-Display firmware, got {response!r}')
         try:
+            if args.mode:
+                if command(port, 'LCDMODE ' + args.mode) != 'OK':
+                    raise SystemExit('Mode unavailable. Check the firmware build.')
+                command(port, 'RELEASE')
+                time.sleep(0.4)
+                status = command(port, 'LCD?').split()
             keys = ('error', 'local', 'MHz', 'span', 'frozen', 'frames', 'snapshots', 'failures')
             print(' '.join(f'{key}={value}' for key, value in zip(keys, status[1:])))
+            if args.radio or args.mode:
+                print(command(port, 'RADIO?'))
             if args.png:
                 header = command(port, 'LCDSHOT').split()
                 if header[:3] != ['RGB565', '320', '170'] or len(header) != 4:

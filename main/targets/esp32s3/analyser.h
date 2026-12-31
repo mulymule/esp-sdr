@@ -2,8 +2,12 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "ble_radio.h"
 
-enum { LCD_W = 320, LCD_H = 170, LCD_FFT = 1024, LCD_BLOCKS = 12 };
+enum { LCD_W = 320, LCD_H = 170, LCD_FFT = 1024, LCD_BLOCKS = 12, CHANNELS = 13, PEAKS = 4 };
+enum { LCD_WATER = 91, LCD_FOOT = 156 };
+typedef enum { SPECTRUM, BROADCASTS, CHANNEL_METER, PEAK_FINDER, TOOL_COUNT } analyser_mode_t;
+typedef enum { BLE_DATA, BLE_TYPES, BLE_MAKERS, BLE_PAGES } ble_page_t;
 
 typedef struct {
     uint32_t changed_ms, pressed_ms;
@@ -12,7 +16,10 @@ typedef struct {
 
 typedef struct {
     unsigned mhz, span;
-    bool frozen;
+    bool frozen, menu, zoom;
+    ble_page_t page;
+    analyser_mode_t mode, selection;
+    unsigned channel, peak, ble_lock;
     analyser_key_t keys[2];
 } analyser_controls_t;
 
@@ -22,8 +29,14 @@ typedef struct {
     uint8_t strongest;
     unsigned strongest_khz, peak_khz;
     int peak_dbfs;
+    uint8_t peak_bins[LCD_FFT], levels[PEAKS];
+    unsigned frequencies[PEAKS], energy[CHANNELS];
+    ble_monitor_t ble;
+    uint32_t now_ms;
+    unsigned listening;
 } analyser_view_t;
 
 bool analyser_buttons(analyser_controls_t *c, uint32_t now_ms, bool left, bool right);
+void analyser_zoom(analyser_controls_t *c, const analyser_view_t *v);
 void analyser_add(analyser_view_t *v, const analyser_controls_t *c);
 void analyser_draw(analyser_view_t *v, const analyser_controls_t *c, bool advance, const char *status);

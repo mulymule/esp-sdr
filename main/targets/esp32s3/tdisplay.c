@@ -21,13 +21,18 @@
  * overwrite all three banks. No LCD DMA can outlive the serial idle hook. */
 _Static_assert(sizeof(analyser_view_t) <= 2 * RING_BANK_STRIDE, "LCD would overlap IQ");
 static analyser_view_t *const view = (analyser_view_t *)RING_BANK_BASE;
+/* The menu pauses capture, freeing bank 2 to preserve a frozen waterfall. */
+static void *const saved_water = (void *)(RING_BANK_BASE + 2 * RING_BANK_STRIDE);
+enum { WATER_BYTES = (LCD_FOOT - LCD_WATER) * sizeof(view->pixels[0]) };
+_Static_assert(WATER_BYTES <= RING_BANK_STRIDE, "Waterfall exceeds snapshot bank");
 static analyser_controls_t controls = {.mhz = 2442, .span = 80};
 static esp_lcd_panel_io_handle_t io;
 static esp_lcd_panel_handle_t panel;
 static esp_err_t lcd_error;
 static bool local, fresh;
 static uint32_t frames, snapshots, failures;
-static int64_t next_frame;
+static int64_t next_frame, next_channel;
+static const char *const modes[TOOL_COUNT] = {"SPECTRUM", "BLE", "CHANNELS", "PEAKS"};
 
 enum { POWER = 15, BACKLIGHT = 38, RD = 9, KEY0 = 0, KEY14 = 14 };
 
@@ -101,39 +106,8 @@ void tdisplay_init(void) {
     lcd_error = lcd_init();
 }
 
-void tdisplay_idle(void) {
-    if (lcd_error != ESP_OK) return;
-    int64_t now = esp_timer_get_time();
-    if (!local) {
-        memset(view, 0, sizeof(*view));
-        memset(controls.keys, 0, sizeof(controls.keys));
-        local = true;
-        controls.frozen = fresh = false;
-        next_frame = now;
-    }
-    unsigned mhz = controls.mhz, span = controls.span;
-    if (analyser_buttons(&controls, now / 1000, !gpio_get_level(KEY0), !gpio_get_level(KEY14))) {
-        if (mhz != controls.mhz || span != controls.span) {
-            memset(view, 0, sizeof(*view));
-            fresh = false;
-        }
-        next_frame = now;
-        if (controls.frozen) {
-            analyser_draw(view, &controls, false, NULL);
-            lcd_error = flush(LCD_H);
-        }
-    }
-    if (controls.frozen) return;
-    if (tdisplay_capture(controls.mhz, controls.span, view->bins)) {
-        snapshots++;
-        analyser_add(view, &controls);
-        fresh = true;
-    } else {
-        failures++;
-    }
-    if (now < next_frame) return;
-    next_frame = now + 66667; /* Capture repeatedly between 15 Hz LCD updates. */
-    analyser_draw(view, &controls, fresh, fresh ? NULL : "RX ERR");
+static void paint(bool advance, const char *status) {
+    analyser_draw(view, &controls, advance, status);
     lcd_error = flush(LCD_H);
     if (lcd_error == ESP_OK) {
         if (!frames) gpio_set_level(BACKLIGHT, 1);
@@ -142,11 +116,116 @@ void tdisplay_idle(void) {
     fresh = false;
 }
 
+static bool receive(int64_t now) {
+    if (controls.mode == BROADCASTS) {
+        if (controls.ble_lock) view->listening = controls.ble_lock;
+        else if (now >= next_channel) {
+            view->listening = view->listening < 37 || view->listening == 39 ? 37 : view->listening + 1;
+            next_channel = now + 450000;
+        }
+        const uint32_t *iq = tdisplay_ble_snapshot(view->listening);
+        if (!iq) return false;
+        ble_receive(&view->ble, view->listening, iq, BLE_IQ_WORDS, view->now_ms);
+        return true;
+    }
+    analyser_controls_t tuning = controls;
+    if (controls.mode != SPECTRUM) {
+        tuning.mhz = 2442;
+        tuning.span = 80;
+    }
+    if (!tdisplay_capture(tuning.mhz, tuning.span, view->bins)) return false;
+    analyser_add(view, &tuning);
+    return true;
+}
+
+void tdisplay_idle(void) {
+    if (lcd_error != ESP_OK) return;
+    int64_t now = esp_timer_get_time();
+    bool redraw = !local;
+    if (!local) {
+        memset(controls.keys, 0, sizeof(controls.keys));
+        controls.frozen = false;
+    }
+    unsigned mhz = controls.mhz, span = controls.span;
+    analyser_mode_t mode = controls.mode;
+    bool was_menu = local && controls.menu;
+    if (analyser_buttons(&controls, now / 1000, !gpio_get_level(KEY0), !gpio_get_level(KEY14))) {
+        if (controls.zoom) analyser_zoom(&controls, view);
+        redraw = true;
+    }
+    if (!local || mode != controls.mode || mhz != controls.mhz || span != controls.span) {
+        memset(view, 0, sizeof(*view));
+        next_channel = 0;
+        local = true;
+        controls.frozen = fresh = false;
+    } else if (was_menu && !controls.menu && controls.mode == SPECTRUM) {
+        memcpy(view->pixels[LCD_WATER], saved_water, WATER_BYTES);
+    }
+    if (!was_menu && controls.menu && controls.mode == SPECTRUM)
+        memcpy(saved_water, view->pixels[LCD_WATER], WATER_BYTES);
+    if (controls.menu || controls.frozen) {
+        if (redraw) paint(false, NULL);
+        return;
+    }
+    view->now_ms = now / 1000;
+    if (receive(now)) {
+        snapshots++;
+        fresh = true;
+    } else failures++;
+    if (!redraw && now < next_frame) return;
+    next_frame = now + (controls.mode == SPECTRUM ? 66667 : 150000);
+    paint(fresh, fresh ? NULL : "RX ERR");
+}
+
 bool tdisplay_command(const char *line) {
-    char h[160];
+    char h[256];
+    if (!strncmp(line, "LCDMODE ", 8)) {
+        const char *arg = line + 8;
+        bool menu = !strcmp(arg, "MENU"), types = !strcmp(arg, "TYPES"), makers = !strcmp(arg, "MAKERS");
+        unsigned i = 0;
+        while (i < TOOL_COUNT && strcmp(arg, modes[i])) i++;
+        if (menu) i = controls.mode;
+        if (types || makers) i = BROADCASTS;
+        if (i >= TOOL_COUNT || lcd_error != ESP_OK) {
+            burst_serial_send("ERR lcd_mode\n", sizeof("ERR lcd_mode\n") - 1);
+            return true;
+        }
+        bool keep = local && !menu && controls.mode == BROADCASTS && i == BROADCASTS;
+        controls.menu = menu;
+        controls.mode = controls.selection = i;
+        controls.page = types ? BLE_TYPES : makers ? BLE_MAKERS : BLE_DATA;
+        if (keep) paint(false, NULL);
+        else local = false; /* Initialise the view after RELEASE. */
+        burst_serial_send("OK\n", 3);
+        return true;
+    }
+    if (!strcmp(line, "RADIO?")) {
+        if (!local || lcd_error != ESP_OK) {
+            burst_serial_send("ERR lcd_idle\n", sizeof("ERR lcd_idle\n") - 1);
+            return true;
+        }
+        const ble_monitor_t *b = &view->ble;
+        int n = snprintf(h, sizeof(h), "RADIO %s CH %u ADV %u %u %u %u SENSORS %u TYPES",
+                         controls.menu ? "MENU" : modes[controls.mode], view->listening,
+                         (unsigned)b->packets, (unsigned)b->per_channel[0], (unsigned)b->per_channel[1],
+                         (unsigned)b->per_channel[2], (unsigned)b->readings);
+        for (unsigned i = 0; i < BLE_FORMATS; i++)
+            n += snprintf(h + n, sizeof(h) - n, " %u", (unsigned)b->formats[i]);
+        h[n++] = '\n';
+        burst_serial_send(h, n);
+        return true;
+    }
     if (!strcmp(line, "LCD?")) {
+        unsigned mhz = controls.mhz, span = controls.span;
+        if (local && controls.mode == BROADCASTS && view->listening) {
+            mhz = ble_frequency(view->listening);
+            span = 16;
+        } else if (controls.mode == CHANNEL_METER || controls.mode == PEAK_FINDER) {
+            mhz = 2442;
+            span = 80;
+        }
         int n = snprintf(h, sizeof(h), "LCD %d %u %u %u %u %u %u %u\n", (int)lcd_error, (unsigned)local,
-                         controls.mhz, controls.span, (unsigned)controls.frozen,
+                         mhz, span, (unsigned)controls.frozen,
                          (unsigned)frames, (unsigned)snapshots, (unsigned)failures);
         burst_serial_send(h, n);
         return true;

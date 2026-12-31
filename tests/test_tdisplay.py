@@ -24,6 +24,15 @@ static void press(uint32_t t, bool right, unsigned ms) {
     assert(!analyser_buttons(&c, t+ms+5, false, false));
     assert(analyser_buttons(&c, t+ms+31, false, false) == (ms < 676));
 }
+static void chord(uint32_t t) {
+    assert(!analyser_buttons(&c, t, true, false));
+    assert(!analyser_buttons(&c, t+30, true, true));
+    assert(analyser_buttons(&c, t+60, true, true));
+    assert(!analyser_buttons(&c, t+900, false, true));
+    assert(!analyser_buttons(&c, t+930, false, true));
+    assert(!analyser_buttons(&c, t+990, false, false));
+    assert(!analyser_buttons(&c, t+1020, false, false));
+}
 int main(void) {
     assert(!analyser_buttons(&c, 1, true, false));
     assert(!analyser_buttons(&c, 8, false, false));
@@ -57,6 +66,50 @@ int main(void) {
     analyser_draw(&v, &c, true, NULL);
     assert(v.pixels[92][80] == previous && v.pixels[91][80] != previous);
     assert(v.peak[80] == 120);
+    chord(1000);
+    assert(c.menu && c.selection == SPECTRUM && c.mhz == 2442 && c.span == 80 && !c.frozen);
+    analyser_draw(&v, &c, false, NULL);
+    press(2100, false, 90);
+    press(2300, true, 90);
+    assert(c.mode == BROADCASTS && !c.menu);
+    for (unsigned i = 0; i < 4; i++) {
+        press(2600 + 200*i, false, 90);
+        assert(c.ble_lock == (i == 3 ? 0 : 37 + i));
+    }
+    press(3500, true, 90);
+    assert(c.frozen);
+    for (unsigned i = 0; i < BLE_PAGES; i++) {
+        press(3700 + 1000*i, false, 800);
+        assert(c.page == (i + 1) % BLE_PAGES && c.frozen);
+        analyser_draw(&v, &c, false, NULL);
+    }
+    chord(7000);
+    press(8100, false, 90);
+    chord(8400);
+    assert(!c.menu && c.mode == BROADCASTS);
+    c = (analyser_controls_t){.mhz = 2442, .span = 80, .mode = CHANNEL_METER};
+    memset(&v, 0, sizeof(v));
+    memset(v.row, 80, sizeof(v.row));
+    memset(v.row + 20, 120, 80);
+    analyser_draw(&v, &c, true, NULL);
+    assert(v.energy[1] == 120 * 16 && v.energy[0] == 110 * 16 && v.energy[12] == 80 * 16);
+    assert(!v.row[21]);
+    press(9700, false, 90);
+    press(10000, false, 800);
+    assert(c.zoom && c.channel == 1);
+    analyser_zoom(&c, &v);
+    assert(!c.zoom && c.mode == SPECTRUM && c.mhz == 2417 && c.span == 16);
+    c = (analyser_controls_t){.mhz = 2442, .span = 80, .mode = PEAK_FINDER};
+    v.bins[256] = 129; v.bins[257] = 128; v.bins[768] = 122;
+    analyser_add(&v, &c);
+    analyser_draw(&v, &c, true, NULL);
+    assert(v.frequencies[0] == 2422000 && v.frequencies[1] == 2462000 && !v.frequencies[2]);
+    press(11000, true, 90);
+    press(11200, false, 90);
+    press(11400, false, 800);
+    assert(c.frozen && c.zoom);
+    analyser_zoom(&c, &v);
+    assert(c.mode == SPECTRUM && c.mhz == 2462 && c.span == 16 && !c.frozen);
     return 0;
 }
 '''
@@ -65,5 +118,6 @@ int main(void) {
             binary = Path(tmp) / 'display'
             source.write_text(harness)
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(TARGET),
-                            str(source), str(TARGET / 'analyser.c'), '-o', str(binary)], check=True)
+                            str(source), str(TARGET / 'analyser.c'), str(TARGET / 'ble_radio.c'),
+                            '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)

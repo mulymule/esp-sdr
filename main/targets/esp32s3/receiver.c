@@ -236,8 +236,7 @@ static struct {
     burst_gain_mode_t mode;
 } host_rx;
 
-bool tdisplay_capture(unsigned mhz, unsigned span, uint8_t *bins) {
-    _Static_assert(LCD_BLOCKS * LCD_FFT <= IQ_WORDS, "snapshot too large");
+static void local_tune(unsigned mhz, unsigned span) {
     if (!host_rx.saved) {
         host_rx.saved = true;
         host_rx.mhz = frequency_mhz;
@@ -254,6 +253,20 @@ bool tdisplay_capture(unsigned mhz, unsigned span, uint8_t *bins) {
         rx_ready = false;
     }
     rx_filter = rx_bandwidth_dcap(span);
+}
+
+const uint32_t *tdisplay_ble_snapshot(unsigned channel) {
+    _Static_assert(BLE_IQ_WORDS <= IQ_WORDS, "BLE snapshot too large");
+    unsigned mhz = ble_frequency(channel);
+    if (!mhz) return NULL;
+    local_tune(mhz - 4, 13);
+    uint32_t elapsed;
+    return snapshot(BLE_IQ_WORDS, 6, &elapsed) ? NULL : IQ_BUFFER;
+}
+
+bool tdisplay_capture(unsigned mhz, unsigned span, uint8_t *bins) {
+    _Static_assert(LCD_BLOCKS * LCD_FFT <= IQ_WORDS, "snapshot too large");
+    local_tune(mhz, span);
     uint32_t elapsed;
     unsigned rate = span == 80 ? 0 : span == 40 ? 1 : 6;
     return !snapshot(LCD_BLOCKS * LCD_FFT, rate, &elapsed) && tdisplay_fft(IQ_BUFFER, bins);

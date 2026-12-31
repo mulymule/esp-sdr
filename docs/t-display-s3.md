@@ -9,6 +9,10 @@ The AMOLED, Pro and original ESP32 T-Display boards use different hardware.
 
 ## Controls
 
+Press **both buttons together** after startup to open [Radio Tools](radio-tools.md).
+Tap GPIO0 to move down and GPIO14 to open the highlighted tool. Both buttons
+together go back. The spectrum view keeps the following controls.
+
 | Button | Tap | Hold for about 0.7 seconds |
 | --- | --- | --- |
 | GPIO0 / BOOT | Tune down 5 MHz | Cycle through 80, 40 and 16 MHz spans |
@@ -92,7 +96,8 @@ from remote GPIO writes. The LCD runs at a 10 MHz write clock.
 
 The serial task runs local captures only outside a host lease. The first two
 reserved RF banks hold the local framebuffer and trace state. Snapshots use
-the third bank. A synchronous LCD command drains DMA before control returns
+the third bank. While the menu pauses capture, this bank can hold the saved
+waterfall. A synchronous LCD command drains DMA before control returns
 to the serial loop. Host ring operations can then use all three banks. The
 local renderer reverses the [natural FFT order](spectrum.md#frequency-axis)
 to put lower RF frequencies on the left.
