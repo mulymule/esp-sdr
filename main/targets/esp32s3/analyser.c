@@ -49,6 +49,7 @@ static void action(analyser_controls_t *c, bool right, bool hold) {
         } else c->selection = (c->selection + 1) % TOOL_COUNT;
     } else if (right && (hold || c->mode != SPECTRUM)) {
         c->frozen = !c->frozen;
+        c->armed = false;
     } else if (c->mode == SPECTRUM) {
         if (hold) c->span = c->span == 80 ? 40 : c->span == 40 ? 16 : 80;
         else if (right) c->mhz = c->mhz >= 2482 ? 2402 : c->mhz + 5;
@@ -60,6 +61,18 @@ static void action(analyser_controls_t *c, bool right, bool hold) {
             c->ble_lock = !c->ble_lock ? 37 : c->ble_lock == 39 ? 0 : c->ble_lock + 1;
             c->frozen = false;
         }
+    } else if (external_radio(c->mode)) {
+        if (hold) c->retry = true;
+        else c->band = (c->band + 1) % SUB_BANDS;
+        c->frozen = false;
+    } else if (c->mode == VOLT_METER) {
+        c->retry = true;
+        c->frozen = false;
+    } else if (c->mode == RF_BURST || c->mode == LOGIC_PROBE) {
+        if (hold) c->armed = !c->armed;
+        else if (c->mode == RF_BURST) c->threshold = (c->threshold + 1) % 4;
+        else c->timebase = (c->timebase + 1) % 3;
+        c->frozen = false;
     } else if (hold) c->zoom = true;
     else if (c->mode == CHANNEL_METER) c->channel = (c->channel + 1) % CHANNELS;
     else c->peak = (c->peak + 1) % PEAKS;
@@ -170,18 +183,26 @@ static void footer(analyser_view_t *v, const char *left, const char *right, bool
 }
 
 static void menu(analyser_view_t *v, const analyser_controls_t *c) {
-    static const char *const titles[] = {"SPECTRUM", "BLE BROADCASTS", "CHANNEL METER", "PEAK FINDER"};
-    static const char *const hints[] = {"WATERFALL", "DECODE", "CH 1-13", "TOP 4"};
-    for (unsigned i = 0; i < TOOL_COUNT; i++) {
-        int y = 28 + 31 * i;
+    static const char *const titles[TOOL_COUNT] = {
+        "SPECTRUM", "BLE BROADCASTS", "CHANNEL METER", "PEAK FINDER", "SUB-GHZ RX",
+        "SUB-GHZ SWEEP", "OOK TIMING", "RF BURST", "LOGIC SCOPE", "DC VOLTAGE"
+    };
+    static const char *const hints[TOOL_COUNT] = {
+        "WATERFALL", "DECODE", "CH 1-13", "TOP 4", "CC1101",
+        "CC1101", "CC1101", "2.4 GHZ", "GPIO2", "GPIO2"
+    };
+    unsigned first = c->selection / 5 * 5;
+    label(v, 199, 8, first ? "PAGE 2/2" : "PAGE 1/2", 1, CYAN);
+    for (unsigned i = first; i < first + 5 && i < TOOL_COUNT; i++) {
+        int y = 25 + 26 * (i - first);
         bool selected = i == c->selection;
         if (selected) {
-            box(v, 4, y, 312, 28, GRID);
-            box(v, 4, y, 3, 28, CYAN);
+            box(v, 4, y, 312, 24, GRID);
+            box(v, 4, y, 3, 24, CYAN);
         }
-        label(v, 15, y + 7, selected ? ">" : " ", 2, CYAN);
-        label(v, 38, y + 7, titles[i], 2, selected ? CYAN : TEXT);
-        label(v, 242, y + 11, hints[i], 1, selected ? TEXT : MUTE);
+        label(v, 15, y + 5, selected ? ">" : " ", 2, CYAN);
+        label(v, 38, y + 5, titles[i], 2, selected ? CYAN : TEXT);
+        label(v, 242, y + 9, hints[i], 1, selected ? TEXT : MUTE);
     }
     footer(v, "NEXT", "OPEN", true);
 }
@@ -286,6 +307,166 @@ static void broadcasts(analyser_view_t *v, const analyser_controls_t *c) {
     }
 }
 
+static void subghz_draw(analyser_view_t *v, const analyser_controls_t *c) {
+    const subghz_t *s = &v->sub;
+    unsigned khz = sub_frequency_khz(c->band);
+    char str[56];
+    snprintf(str, sizeof(str), "%u.%02u MHz", khz / 1000, khz / 10 % 100);
+    label(v, 172, 8, str, 1, CYAN);
+    footer(v, "BAND / HOLD RST", c->frozen ? "RESUME" : "FREEZE", false);
+    if (s->status != SUB_RX) {
+        const char *reason = s->status == SUB_MISSING ? "NO CC1101 FOUND" :
+                             s->status == SUB_IRQ ? "GDO0 INPUT ERROR" : "CC1101 CHECK FAILED";
+        label(v, 8, 37, reason, 2, GOLD);
+        label(v, 8, 64, "POWER OFF BEFORE CHECKING THE WIRING", 1, TEXT);
+        box(v, 6, 82, 308, 41, BAR);
+        snprintf(str, sizeof(str), "3V3    GND    CS %u    SCK %u", CC_CS, CC_CLK);
+        label(v, 13, 90, str, 1, CYAN);
+        snprintf(str, sizeof(str), "SI %u    SO %u    GDO0 %u", CC_SI, CC_SO, CC_DATA);
+        label(v, 13, 106, str, 1, CYAN);
+        label(v, 8, 137, "HOLD 0 TO RETRY    BOTH FOR OTHER TOOLS", 1, MUTE);
+        return;
+    }
+    if (c->mode == SUB_SWEEP) {
+        snprintf(str, sizeof(str), "%u SWEEPS   100 KHZ STEP", s->sweeps);
+        label(v, 6, 32, str, 1, MUTE);
+        if (s->samples) {
+            snprintf(str, sizeof(str), "PK %u.%02u MHz  %d dBM", s->strongest_khz / 1000,
+                     s->strongest_khz / 10 % 100, s->peak);
+            label(v, 169, 32, str, 1, GOLD);
+        }
+        for (unsigned i = 0; i < SUB_STEPS; i++) {
+            int x = 17 + i * 7;
+            box(v, x, 48, 5, 83, GRID);
+            if (!s->sweeps && i >= s->step) continue;
+            int h = s->scan[i] + 115;
+            h = h < 1 ? 1 : h > 83 ? 83 : h;
+            box(v, x, 131 - h, 5, h, i == SUB_STEPS / 2 ? GOLD : CYAN);
+        }
+        box(v, 17 + s->step * 7, 44, 5, 2, GREEN);
+        label(v, 13, 139, "-2 MHz", 1, MUTE);
+        label(v, 144, 139, "CENTER", 1, GOLD);
+        label(v, 271, 139, "+2 MHz", 1, MUTE);
+        return;
+    }
+    if (c->mode == SUB_PULSES) {
+        static const char *const bins[] = {"100", "250", "500", "1K", "2K", "5K", "10K", "1M"};
+        snprintf(str, sizeof(str), "HIGH %u US    LOW %u US", (unsigned)s->high_us, (unsigned)s->low_us);
+        label(v, 8, 31, str, 1, TEXT);
+        label(v, 8, 48, "WIDTH BELOW LABEL IN US    HIGH AND LOW", 1, MUTE);
+        for (int i = 0; i < 8; i++) {
+            int x = 10 + i * 38;
+            int h = scaled(s->pulse_bins[i], s->widths, 54);
+            box(v, x, 64, 28, 54, GRID);
+            box(v, x, 118 - h, 28, h, CYAN);
+            label(v, x + 5, 123, bins[i], 1, TEXT);
+        }
+        snprintf(str, sizeof(str), "%u WIDTHS    %u OVERRUNS    %d dBM",
+                 (unsigned)s->widths, (unsigned)s->overruns, s->rssi);
+        label(v, 9, 141, str, 1, s->overruns ? GOLD : GREEN);
+        return;
+    }
+    if (s->samples) {
+        snprintf(str, sizeof(str), "%d dBM", s->rssi);
+        label(v, 8, 31, str, 2, TEXT);
+        snprintf(str, sizeof(str), "PEAK %d dBM", s->peak);
+        label(v, 127, 35, str, 1, GOLD);
+    }
+    snprintf(str, sizeof(str), "CC1101 %02X", s->version);
+    label(v, 251, 35, str, 1, GREEN);
+    box(v, 8, 53, 301, 39, BAR);
+    for (unsigned i = SUB_HISTORY - s->used; i < SUB_HISTORY; i++) {
+        int h = (s->history[i] + 115) / 2;
+        h = h < 1 ? 1 : h > 39 ? 39 : h;
+        box(v, 9 + i * 3, 92 - h, 2, h, h > 29 ? GOLD : CYAN);
+    }
+    const weather_reading_t *r = &s->reading;
+    if (c->band) {
+        label(v, 8, 106, "SIGNAL LEVEL ONLY", 2, TEXT);
+        label(v, 8, 136, "USE A MODULE AND ANTENNA MATCHED TO THIS BAND", 1, MUTE);
+    } else if (!r->reports) {
+        label(v, 8, 106, "LISTENING FOR WEATHER", 2, TEXT);
+        label(v, 8, 136, "ACURITE 609TXC / NEXUS TH", 1, MUTE);
+        label(v, 210, 136, s->edges ? "GDO0 ACTIVE" : "GDO0 QUIET", 1, s->edges ? GREEN : GOLD);
+    } else {
+        label(v, 8, 103, weather_name(r->kind), 1, CYAN);
+        snprintf(str, sizeof(str), "%u S AGO", (unsigned)(v->now_ms - r->last_ms) / 1000);
+        label(v, 128, 103, str, 1, MUTE);
+        label(v, 249, 103, r->battery_low ? "BAT LOW" : "BAT OK", 1, r->battery_low ? GOLD : GREEN);
+        unsigned t = r->temp10 < 0 ? -r->temp10 : r->temp10;
+        snprintf(str, sizeof(str), "%s%u.%u C", r->temp10 < 0 ? "-" : "", t / 10, t % 10);
+        label(v, 8, 122, str, 3, TEXT);
+        snprintf(str, sizeof(str), "%u%% RH", r->humidity);
+        label(v, 157, 125, str, 2, CYAN);
+        if (r->channel) {
+            snprintf(str, sizeof(str), "CH %u", r->channel);
+            label(v, 269, 130, str, 1, TEXT);
+        }
+    }
+}
+
+static void probe_draw(analyser_view_t *v, const analyser_controls_t *c) {
+    const probe_t *p = &v->probe;
+    char text[64];
+    bool logic = c->mode == LOGIC_PROBE, dc = c->mode == VOLT_METER;
+    const char *left = dc ? "RESET MIN/MAX" : c->armed ? "HOLD CANCEL" :
+                       logic ? "TIME / HOLD ARM" : "GATE / HOLD ARM";
+    footer(v, left, c->frozen ? "RESUME" : "FREEZE", false);
+    if (p->error || !p->samples) {
+        label(v, 9, 62, "NO SAMPLES", 2, GOLD);
+        label(v, 9, 98, "REOPEN TOOL TO RETRY", 1, TEXT);
+        return;
+    }
+    if (logic) {
+        label(v, 167, 8, "GPIO2  0-3.3 V", 1, CYAN);
+        if (p->periods) {
+            snprintf(text, sizeof(text), "%u.%u HZ", p->hz10 / 10, p->hz10 % 10);
+            label(v, 7, 31, text, 2, TEXT);
+            snprintf(text, sizeof(text), "%u.%u%% DUTY", p->duty10 / 10, p->duty10 % 10);
+            label(v, 179, 31, text, 2, GREEN);
+        } else label(v, 8, 31, p->edges ? "PARTIAL CYCLE" : p->previous ? "HIGH" : "LOW", 2, TEXT);
+        snprintf(text, sizeof(text), "H %u US  L %u US   %u EDGES   %u GAPS",
+                 p->high_us, p->low_us, p->edges, p->gaps);
+    } else if (dc) {
+        label(v, 167, 8, "GPIO2  0-2.9 V", 1, CYAN);
+        snprintf(text, sizeof(text), "%u %s", p->value, p->calibrated ? "MV" : "RAW");
+        label(v, 7, 31, text, 2, TEXT);
+        snprintf(text, sizeof(text), "MIN %u   MAX %u", p->min_value, p->max_value);
+        label(v, 154, 35, text, 1, CYAN);
+        snprintf(text, sizeof(text), "%s", p->saturated ? "NEAR OR ABOVE ADC RANGE" :
+                 p->calibrated ? "32 READINGS PER POINT   CURVE CALIBRATION" : "RAW ADC COUNTS   CALIBRATION UNAVAILABLE");
+    } else {
+        snprintf(text, sizeof(text), "%u MHz  16 MS/S", c->mhz);
+        label(v, 157, 8, text, 1, CYAN);
+        snprintf(text, sizeof(text), "PK %d dBFS", p->peak_db);
+        label(v, 7, 31, text, 2, TEXT);
+        snprintf(text, sizeof(text), "GATE %d dBFS", p->gate_db);
+        label(v, 180, 35, text, 1, GOLD);
+        snprintf(text, sizeof(text), "ABOVE GATE %u%%      LONGEST RUN %u US", p->active * 100 / PROBE_W, p->longest);
+    }
+    label(v, 8, 55, text, 1, p->gaps || p->saturated ? GOLD : MUTE);
+    for (int x = 0; x < PROBE_W; x++) {
+        if (!(x % 40)) box(v, x, 70, 1, 61, GRID);
+        if (!(x % 4)) v->pixels[100][x] = GRID;
+        if (logic) {
+            int mask = p->trace[x];
+            if (mask == 3 || (x && !(p->trace[x - 1] & mask))) box(v, x, 75, 1, 51, CYAN);
+            else v->pixels[mask == 2 ? 75 : 125][x] = CYAN;
+        } else {
+            int height = p->trace[x] + 1;
+            if (height > 61) height = 61;
+            box(v, x, 131 - height, 1, height, GRID);
+            v->pixels[131 - height][x] = CYAN;
+            if (!dc && !(x % 3)) v->pixels[70 - p->gate_db][x] = GOLD;
+        }
+    }
+    if (logic) snprintf(text, sizeof(text), "%u US WINDOW   %u US/SAMPLE   RISING EDGE",
+                        p->elapsed, probe_interval(c->timebase));
+    else if (dc) snprintf(text, sizeof(text), "DC TREND    32 S FULL WIDTH    COMMON GND");
+    else snprintf(text, sizeof(text), "1024 US WINDOW   3.2 US/COLUMN   RISING EDGE");
+    label(v, 8, 141, text, 1, MUTE);
+}
+
 static void channels(analyser_view_t *v, const analyser_controls_t *c, bool advance) {
     char s[48];
     unsigned strongest = 0;
@@ -354,13 +535,20 @@ void analyser_draw(analyser_view_t *v, const analyser_controls_t *c, bool advanc
         box(v, 0, 0, LCD_W, TOP, BAR);
         box(v, 0, TOP, LCD_W, FOOT - TOP, BG);
         static const char *const ble_titles[] = {"BLE RX", "BLE TYPES", "BLE MAKERS"};
-        const char *title = c->menu ? "RADIO TOOLS" : c->mode == BROADCASTS ? ble_titles[c->page]
-                          : c->mode == CHANNEL_METER ? "CHANNEL METER" : "PEAK FINDER";
+        static const char *const titles[TOOL_COUNT] = {
+            "SPECTRUM", "BLE", "CHANNEL METER", "PEAK FINDER", "SUB-GHZ RX",
+            "RF SWEEP", "OOK TIMING", "RF BURST", "LOGIC SCOPE", "DC VOLTAGE"
+        };
+        const char *title = c->menu ? "RADIO TOOLS" : c->mode == BROADCASTS ? ble_titles[c->page] : titles[c->mode];
+        if (!status && !c->menu && external_radio(c->mode) && v->sub.status != SUB_RX) status = "CHECK";
+        if (!status && !c->menu && c->armed) status = "ARMED";
         label(v, 6, 4, title, 2, TEXT);
         label(v, 278, 8, status ? status : c->menu ? "MENU" : c->frozen ? "HOLD" : "LIVE", 1,
               status || c->frozen ? GOLD : GREEN);
         if (c->menu) menu(v, c);
         else if (c->mode == BROADCASTS) broadcasts(v, c);
+        else if (external_radio(c->mode)) subghz_draw(v, c);
+        else if (c->mode == RF_BURST || c->mode == LOGIC_PROBE || c->mode == VOLT_METER) probe_draw(v, c);
         else {
             if (c->mode == CHANNEL_METER) channels(v, c, advance);
             else peaks(v, c, advance);

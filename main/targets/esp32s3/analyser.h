@@ -3,10 +3,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "ble_radio.h"
+#include "subghz.h"
+#include "probes.h"
 
 enum { LCD_W = 320, LCD_H = 170, LCD_FFT = 1024, LCD_BLOCKS = 12, CHANNELS = 13, PEAKS = 4 };
 enum { LCD_WATER = 91, LCD_FOOT = 156 };
-typedef enum { SPECTRUM, BROADCASTS, CHANNEL_METER, PEAK_FINDER, TOOL_COUNT } analyser_mode_t;
+typedef enum {
+    SPECTRUM, BROADCASTS, CHANNEL_METER, PEAK_FINDER, SUBGHZ, SUB_SWEEP,
+    SUB_PULSES, RF_BURST, LOGIC_PROBE, VOLT_METER, TOOL_COUNT
+} analyser_mode_t;
+static inline bool external_radio(analyser_mode_t m) {
+    return m == SUBGHZ || m == SUB_SWEEP || m == SUB_PULSES;
+}
 typedef enum { BLE_DATA, BLE_TYPES, BLE_MAKERS, BLE_PAGES } ble_page_t;
 
 typedef struct {
@@ -20,6 +28,10 @@ typedef struct {
     ble_page_t page;
     analyser_mode_t mode, selection;
     unsigned channel, peak, ble_lock;
+    unsigned band;
+    bool retry;
+    unsigned timebase, threshold;
+    bool armed;
     analyser_key_t keys[2];
 } analyser_controls_t;
 
@@ -32,6 +44,8 @@ typedef struct {
     uint8_t peak_bins[LCD_FFT], levels[PEAKS];
     unsigned frequencies[PEAKS], energy[CHANNELS];
     ble_monitor_t ble;
+    subghz_t sub;
+    probe_t probe;
     uint32_t now_ms;
     unsigned listening;
 } analyser_view_t;

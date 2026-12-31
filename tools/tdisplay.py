@@ -29,7 +29,8 @@ def main():
     parser.add_argument('--port', required=True)
     parser.add_argument('--png', type=Path)
     parser.add_argument('--mode', type=str.upper,
-                        choices=('SPECTRUM', 'MENU', 'BLE', 'TYPES', 'MAKERS', 'CHANNELS', 'PEAKS'))
+                        choices=('SPECTRUM', 'MENU', 'BLE', 'TYPES', 'MAKERS', 'CHANNELS', 'PEAKS', 'SUBGHZ',
+                                 'SWEEP', 'PULSES', 'BURST', 'LOGIC', 'DC'))
     parser.add_argument('--radio', action='store_true', help='show aggregate BLE counters on radio-tools builds')
     args = parser.parse_args()
     port = serial.Serial(port=None, baudrate=2000000, timeout=3, write_timeout=2)
@@ -55,7 +56,12 @@ def main():
             keys = ('error', 'local', 'MHz', 'span', 'frozen', 'frames', 'snapshots', 'failures')
             print(' '.join(f'{key}={value}' for key, value in zip(keys, status[1:])))
             if args.radio or args.mode:
-                print(command(port, 'RADIO?'))
+                radio = command(port, 'RADIO?')
+                if radio.startswith(('RADIO SUBGHZ ', 'RADIO SWEEP ', 'RADIO PULSES ')):
+                    radio = command(port, 'SUB?')
+                elif radio.startswith(('RADIO BURST ', 'RADIO LOGIC ', 'RADIO DC ')):
+                    radio = command(port, 'PROBE?')
+                print(radio)
             if args.png:
                 header = command(port, 'LCDSHOT').split()
                 if header[:3] != ['RGB565', '320', '170'] or len(header) != 4:

@@ -8,6 +8,10 @@
 #include "esp_private/esp_gpio_reserve.h"
 #include "soc/soc_caps.h"
 #include "soc/io_mux_reg.h"
+#ifdef ESP_SDR_T_DISPLAY_S3
+#include "subghz.h"
+#include "probes.h"
+#endif
 #if CONFIG_IDF_TARGET_ESP32S2
 #include "soc/usb_pins.h"
 #endif
@@ -40,6 +44,9 @@ static uint64_t excluded_pins(void) {
 #ifdef ESP_SDR_T_DISPLAY_S3
     /* Buttons, battery sense, panel, peripheral power and backlight. */
     mask |= PIN(0) | PINS(4, 9) | PINS(14, 15) | PINS(38, 42) | PINS(45, 48);
+    /* Isolate the optional CC1101 from remote GPIO writes, including at boot. */
+    mask |= PIN(CC_CS) | PIN(CC_SI) | PIN(CC_CLK) | PIN(CC_SO) | PIN(CC_DATA);
+    mask |= PIN(PROBE_PIN);
 #endif
 #elif CONFIG_IDF_TARGET_ESP32S31
     uint64_t mask = PINS(26, 32);

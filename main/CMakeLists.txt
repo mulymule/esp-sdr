@@ -45,8 +45,10 @@ if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32c3")
 endif()
 if(IDF_TARGET STREQUAL "esp32s3")
     if(t_display)
-        list(APPEND sources "${target_dir}/tdisplay.c" "${target_dir}/analyser.c" "${target_dir}/ble_radio.c")
-        list(APPEND dependencies esp_lcd)
+        list(APPEND sources "${target_dir}/tdisplay.c" "${target_dir}/analyser.c" "${target_dir}/ble_radio.c"
+             "${target_dir}/cc1101.c" "${target_dir}/weather.c"
+             "${target_dir}/probes.c" "${target_dir}/probe_input.c")
+        list(APPEND dependencies esp_lcd esp_adc)
     endif()
     list(APPEND sources "common/ring_capture.c" "${target_dir}/s3_fft_rnd.S" "${target_dir}/s3_unpack.S" "${target_dir}/s3_core1.S" "${target_dir}/s3_firdot.S")
     # SPEC-mode FFT; pinned submodule, the component manager stays disabled.

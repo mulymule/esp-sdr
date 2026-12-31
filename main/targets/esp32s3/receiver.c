@@ -264,6 +264,13 @@ const uint32_t *tdisplay_ble_snapshot(unsigned channel) {
     return snapshot(BLE_IQ_WORDS, 6, &elapsed) ? NULL : IQ_BUFFER;
 }
 
+const uint32_t *tdisplay_burst_snapshot(unsigned mhz) {
+    _Static_assert(BURST_WORDS <= IQ_WORDS, "Burst snapshot too large");
+    local_tune(mhz, 16);
+    uint32_t elapsed;
+    return snapshot(BURST_WORDS, 6, &elapsed) ? NULL : IQ_BUFFER;
+}
+
 bool tdisplay_capture(unsigned mhz, unsigned span, uint8_t *bins) {
     _Static_assert(LCD_BLOCKS * LCD_FFT <= IQ_WORDS, "snapshot too large");
     local_tune(mhz, span);

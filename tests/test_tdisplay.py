@@ -110,6 +110,41 @@ int main(void) {
     assert(c.frozen && c.zoom);
     analyser_zoom(&c, &v);
     assert(c.mode == SPECTRUM && c.mhz == 2462 && c.span == 16 && !c.frozen);
+    chord(13000);
+    for (unsigned i = 0; i < 4; ++i) press(14100 + 200*i, false, 90);
+    assert(c.selection == SUBGHZ);
+    press(15000, true, 90);
+    assert(c.mode == SUBGHZ && !c.menu && !c.band);
+    v.sub.status = SUB_MISSING;
+    analyser_draw(&v, &c, false, NULL);
+    press(15200, false, 90);
+    assert(c.band == 1 && sub_frequency_khz(c.band) == 868300);
+    press(15400, true, 90);
+    assert(c.frozen);
+    press(15600, false, 90);
+    assert(!c.frozen && c.band == 2 && sub_frequency_khz(c.band) == 915000);
+    press(15800, false, 90);
+    press(16000, false, 800);
+    assert(c.retry && !c.band && !c.zoom && sub_frequency_khz(c.band) == 433920);
+    v.sub.status = SUB_RX;
+    v.sub.used = SUB_HISTORY;
+    v.sub.reading = (weather_reading_t){.kind=WX_NEXUS, .temp10=-499, .humidity=100,
+                                        .battery_low=true, .channel=3, .reports=1};
+    analyser_draw(&v, &c, false, NULL);
+    c = (analyser_controls_t){.mhz = 2442, .span = 80, .mode = LOGIC_PROBE};
+    press(17000, false, 90);
+    assert(c.timebase == 1 && !c.armed);
+    press(17200, false, 800);
+    assert(c.armed && !c.frozen);
+    press(18200, true, 90);
+    assert(!c.armed && c.frozen);
+    chord(18500);
+    assert(c.selection == LOGIC_PROBE);
+    press(19700, false, 90);
+    assert(c.selection == VOLT_METER);
+    analyser_draw(&v, &c, false, NULL);
+    press(19900, false, 90);
+    assert(c.selection == SPECTRUM);
     return 0;
 }
 '''
@@ -119,5 +154,5 @@ int main(void) {
             source.write_text(harness)
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I' + str(TARGET),
                             str(source), str(TARGET / 'analyser.c'), str(TARGET / 'ble_radio.c'),
-                            '-o', str(binary)], check=True)
+                            str(TARGET / 'weather.c'), str(TARGET / 'probes.c'), '-lm', '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)

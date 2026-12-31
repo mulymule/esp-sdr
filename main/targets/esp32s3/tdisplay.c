@@ -32,7 +32,9 @@ static esp_err_t lcd_error;
 static bool local, fresh;
 static uint32_t frames, snapshots, failures;
 static int64_t next_frame, next_channel;
-static const char *const modes[TOOL_COUNT] = {"SPECTRUM", "BLE", "CHANNELS", "PEAKS"};
+static const char *const modes[TOOL_COUNT] = {
+    "SPECTRUM", "BLE", "CHANNELS", "PEAKS", "SUBGHZ", "SWEEP", "PULSES", "BURST", "LOGIC", "DC"
+};
 
 enum { POWER = 15, BACKLIGHT = 38, RD = 9, KEY0 = 0, KEY14 = 14 };
 
@@ -116,6 +118,39 @@ static void paint(bool advance, const char *status) {
     fresh = false;
 }
 
+static void stop_inputs(void) {
+    cc1101_stop();
+    probe_input_stop();
+}
+
+static void sample_probe(int64_t now, bool redraw) {
+    probe_t *p = &view->probe;
+    if (controls.retry) {
+        *p = (probe_t){0};
+        controls.retry = false;
+    }
+    if (!redraw && now < next_frame && !controls.armed) return;
+    bool ok;
+    if (controls.mode == RF_BURST) {
+        const uint32_t *iq = tdisplay_burst_snapshot(controls.mhz);
+        ok = iq != NULL;
+        if (ok) {
+            probe_burst(p, iq, controls.threshold);
+            snapshots++;
+        } else failures++;
+    } else ok = probe_input_read(p, controls.mode == VOLT_METER, controls.timebase);
+    p->error = !ok;
+    if (!ok || (controls.armed && p->hit)) {
+        controls.armed = false;
+        controls.frozen = true;
+        probe_input_stop();
+    }
+    if (controls.armed && !redraw && now < next_frame) return;
+    next_frame = now + 100000;
+    paint(false, ok ? NULL : "ERROR");
+    if (lcd_error != ESP_OK) probe_input_stop();
+}
+
 static bool receive(int64_t now) {
     if (controls.mode == BROADCASTS) {
         if (controls.ble_lock) view->listening = controls.ble_lock;
@@ -154,20 +189,45 @@ void tdisplay_idle(void) {
         redraw = true;
     }
     if (!local || mode != controls.mode || mhz != controls.mhz || span != controls.span) {
+        stop_inputs();
         memset(view, 0, sizeof(*view));
         next_channel = 0;
         local = true;
         controls.frozen = fresh = false;
+        controls.armed = controls.retry = false;
     } else if (was_menu && !controls.menu && controls.mode == SPECTRUM) {
         memcpy(view->pixels[LCD_WATER], saved_water, WATER_BYTES);
     }
     if (!was_menu && controls.menu && controls.mode == SPECTRUM)
         memcpy(saved_water, view->pixels[LCD_WATER], WATER_BYTES);
     if (controls.menu || controls.frozen) {
-        if (redraw) paint(false, NULL);
+        if (redraw) {
+            stop_inputs();
+            paint(false, NULL);
+        }
         return;
     }
     view->now_ms = now / 1000;
+    if (controls.mode == RF_BURST || controls.mode == LOGIC_PROBE || controls.mode == VOLT_METER) {
+        sample_probe(now, redraw);
+        return;
+    }
+    if (external_radio(controls.mode)) {
+        if (controls.retry || controls.band != view->sub.band) {
+            cc1101_stop();
+            memset(&view->sub, 0, sizeof(view->sub));
+            controls.retry = false;
+        }
+        view->sub.task = controls.mode == SUB_SWEEP ? CC_SWEEP : controls.mode == SUB_PULSES ? CC_PULSES : CC_WEATHER;
+        sub_status_t old = view->sub.status;
+        cc1101_poll(&view->sub, controls.band, view->now_ms);
+        if (redraw || old != view->sub.status || (now >= next_frame && view->sub.status == SUB_RX)) {
+            next_frame = now + 150000;
+            paint(false, NULL);
+            if (lcd_error != ESP_OK) cc1101_stop();
+        }
+        return;
+    }
     if (receive(now)) {
         snapshots++;
         fresh = true;
@@ -191,12 +251,60 @@ bool tdisplay_command(const char *line) {
             return true;
         }
         bool keep = local && !menu && controls.mode == BROADCASTS && i == BROADCASTS;
+        stop_inputs();
         controls.menu = menu;
         controls.mode = controls.selection = i;
         controls.page = types ? BLE_TYPES : makers ? BLE_MAKERS : BLE_DATA;
         if (keep) paint(false, NULL);
         else local = false; /* Initialise the view after RELEASE. */
         burst_serial_send("OK\n", 3);
+        return true;
+    }
+    if (!strcmp(line, "PROBE?")) {
+        if (!local || controls.menu || lcd_error != ESP_OK ||
+            (controls.mode != LOGIC_PROBE && controls.mode != VOLT_METER && controls.mode != RF_BURST)) {
+            burst_serial_send("ERR probe_idle\n", sizeof("ERR probe_idle\n") - 1);
+            return true;
+        }
+        const probe_t *p = &view->probe;
+        int n;
+        if (p->error) n = snprintf(h, sizeof(h), "ERR probe_input\n");
+        else if (controls.mode == VOLT_METER)
+            n = snprintf(h, sizeof(h), "DC %s %u MIN %u MAX %u LIMIT %u\n", p->calibrated ? "MV" : "RAW",
+                         p->value, p->min_value, p->max_value, (unsigned)p->saturated);
+        else if (controls.mode == LOGIC_PROBE)
+            n = snprintf(h, sizeof(h), "LOGIC US %u EDGES %u PERIODS %u HZ10 %u DUTY10 %u HIGH_US %u LOW_US %u GAPS %u\n",
+                         p->elapsed, p->edges, p->periods, p->hz10, p->duty10, p->high_us, p->low_us, p->gaps);
+        else n = snprintf(h, sizeof(h), "BURST MHZ %u PEAK %d GATE %d ACTIVE %u/320 LONGEST_US %u\n",
+                          controls.mhz, p->peak_db, p->gate_db, p->active, p->longest);
+        if (n > 0 && (size_t)n < sizeof(h)) burst_serial_send(h, n);
+        return true;
+    }
+    if (!strcmp(line, "SUB?")) {
+        if (!local || !external_radio(controls.mode) || controls.menu || lcd_error != ESP_OK) {
+            burst_serial_send("ERR sub_idle\n", sizeof("ERR sub_idle\n") - 1);
+            return true;
+        }
+        const subghz_t *s = &view->sub;
+        const weather_reading_t *r = &s->reading;
+        if (s->task == CC_SWEEP || s->task == CC_PULSES) {
+            int count = snprintf(h, sizeof(h), "SUB %s %s KHZ %u RSSI %d PEAK %d PK_KHZ %u SWEEPS %u "
+                                 "WIDTHS %u HIGH_US %u LOW_US %u DROPS %u\n",
+                                 controls.frozen ? "HOLD" : sub_status_name(s->status), modes[controls.mode],
+                                 sub_frequency_khz(controls.band), s->rssi, s->peak, s->strongest_khz, s->sweeps,
+                                 (unsigned)s->widths, (unsigned)s->high_us, (unsigned)s->low_us, (unsigned)s->overruns);
+            if (count > 0 && (size_t)count < sizeof(h)) burst_serial_send(h, count);
+            return true;
+        }
+        int n = snprintf(h, sizeof(h),
+                         "SUB %s KHZ %u VER %02X SAMPLES %u RSSI %d PK %d EDGES %u DROPS %u "
+                         "REPORTS %u TEMP10 %d RH %u LOW %u CH %u AGE_MS %u FORMAT %s\n",
+                         controls.frozen ? "HOLD" : sub_status_name(s->status),
+                         sub_frequency_khz(controls.band), s->version, (unsigned)s->samples,
+                         s->rssi, s->peak, (unsigned)s->edges, (unsigned)s->overruns,
+                         (unsigned)r->reports, r->temp10, r->humidity, (unsigned)r->battery_low,
+                         r->channel, r->reports ? (unsigned)(view->now_ms - r->last_ms) : 0, weather_name(r->kind));
+        if (n > 0 && (size_t)n < sizeof(h)) burst_serial_send(h, n);
         return true;
     }
     if (!strcmp(line, "RADIO?")) {
@@ -220,6 +328,13 @@ bool tdisplay_command(const char *line) {
         if (local && controls.mode == BROADCASTS && view->listening) {
             mhz = ble_frequency(view->listening);
             span = 16;
+        } else if (external_radio(controls.mode)) {
+            mhz = sub_frequency_khz(controls.band) / 1000;
+            span = 0; /* External receiver. SUB? gives the exact frequency. */
+        } else if (controls.mode == LOGIC_PROBE || controls.mode == VOLT_METER) {
+            mhz = span = 0;
+        } else if (controls.mode == RF_BURST) {
+            span = 16;
         } else if (controls.mode == CHANNEL_METER || controls.mode == PEAK_FINDER) {
             mhz = 2442;
             span = 80;
@@ -242,6 +357,7 @@ bool tdisplay_command(const char *line) {
         return true;
     }
     if (local) {
+        stop_inputs();
         if (lcd_error == ESP_OK) {
             analyser_draw(view, &controls, false, "HOST");
             lcd_error = flush(23);
